@@ -68,6 +68,7 @@ func (l *Library) processItem(id string) {
 		return
 	}
 	if l.copyDerived(item) {
+		l.notifyChange()
 		return
 	}
 	result, err := l.catalog.Exec(`
@@ -81,6 +82,8 @@ func (l *Library) processItem(id string) {
 	if affected == 0 {
 		return
 	}
+	l.notifyChange()
+	defer l.notifyChange()
 
 	inputPath := filepath.Join(l.root, filepath.FromSlash(item.relPath))
 	jobDir := filepath.Join(l.hidden, "tmp", "jobs", newID())
@@ -250,5 +253,6 @@ func (l *Library) Retry(id string) error {
 		return errors.New("该条目当前不需要重试")
 	}
 	l.signalKick()
+	l.notifyChange()
 	return nil
 }

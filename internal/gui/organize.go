@@ -2,129 +2,331 @@ package gui
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/lobehub/lobe-mygo/pkg/choice"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
-	"github.com/lobehub/lobe-mygo/pkg/field"
-	lobeTheme "github.com/lobehub/lobe-mygo/pkg/theme"
+	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
 	"casebook/internal/library"
 )
 
 func (a *App) organizeView(c *ui.Context, p palette) {
-	ui.Row(c).Fill().Gap(12).Padding(12, 14, 14, 14).AlignItems(ui.Stretch).Children(func() {
-		a.sidebar(c, p, true)
+	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
+		a.sidebar(c, p)
+		verticalRule(c, p)
 		a.searchCenter(c, p, true)
+		verticalRule(c, p)
 		a.bulkPanel(c, p)
 	})
 }
 
 func (a *App) bulkPanel(c *ui.Context, p palette) {
-	selected := a.selectedIDs()
-	panel(c, p).Width(300).Shrink(0).Children(func() {
-		ui.Text(c, "批量整理").FontSize(17).FontWeight(700).TextColor(p.text)
-		ui.Text(c, fmt.Sprintf("%d 项已选择 · 原文件保持不变", len(selected))).FontSize(12).TextColor(p.faint).
-			Margin(2, 0, 12, 0)
-
-		sectionLabel(c, "添加标签", p)
-		input := field.Input(c, &a.bulkTagInput, field.InputProps{Size: lobeTheme.Middle, Placeholder: "例如 项目:甲, 状态:待复核"})
-		input.Height(34)
-		row := ui.Row(c).Gap(6).Margin(6, 0, 8, 0).Children(func() {
-			add := secondaryButton(c, "添加到所选", p)
-			if add.Clicked() {
-				ids := a.selectedIDs()
-				if len(ids) == 0 {
-					a.notify("请先勾选需要整理的资料", feedback.ToastInfo)
-				} else {
-					err := a.backend.AddTags(ids, splitTagInput(a.bulkTagInput))
-					if err == nil {
-						a.bulkTagInput = ""
-					}
-					a.actionError(err)
-				}
-			}
-			remove := quietButton(c, "移除同名标签", p)
-			if remove.Clicked() {
-				ids := a.selectedIDs()
-				if len(ids) > 0 {
-					for _, name := range splitTagInput(a.bulkTagInput) {
-						_ = a.backend.RemoveTag(ids, name)
-					}
-					a.reload()
-				}
-			}
+	ui.Column(c).Width(bulkWidth).Shrink(0).AlignSelf(ui.Stretch).Background(p.panel).Children(func() {
+		ui.Column(c).Padding(16, 16, 12, 16).Gap(3).Children(func() {
+			ui.Text(c, "批量整理").FontSize(15).FontWeight(650).TextColor(p.text)
+			ui.Text(c, fmt.Sprintf("%d 项已选择 · 原文件保持不变", a.bulkSelection.Len())).
+				FontSize(11).TextColor(p.faint)
 		})
-		_ = row
-
-		ui.Row(c).Gap(5).Wrap().Padding(0, 0, 10, 0).Children(func() {
-			for _, tag := range a.tags {
-				value := tag
-				chip := badge(c, value.Name, p.panelSoft, p.muted)
-				chip.Cursor(ui.CursorPointer)
-				if chip.Clicked() {
-					a.bulkTagInput = value.Name
-				}
-			}
-		})
-
-		ui.Box(c).Height(1).Background(p.border).Margin(4, 0)
-		sectionLabel(c, "加入虚拟目录", p)
-		ui.Text(c, "同一个文件可以出现在多棵树或多个分支中。").FontSize(11).TextColor(p.faint).Margin(3, 0, 7, 0)
-		ui.Scroll(c).Height(210).Shrink(0).Children(func() {
-			if len(a.nodes) == 0 {
-				ui.Text(c, "请先在左侧新建虚拟目录").FontSize(12).TextColor(p.faint).Margin(6, 4)
-			}
-			for _, node := range a.nodes {
-				value := node
-				button := ui.ButtonBase(c).Label(value.Name).AlignSelf(ui.Stretch).
-					Padding(8, 10, 8, 10+float32(value.Depth)*14).Radius(7).
-					Background(p.panelSoft).Border(1, p.border).Cursor(ui.CursorPointer)
-				button.Children(func() {
-					ui.Text(c, value.Name).FontSize(12).TextColor(p.text).SingleLine()
+		horizontalRule(c, p)
+		ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).Children(func() {
+			ui.Column(c).AlignSelf(ui.Stretch).Padding(14, 16, 18, 16).Gap(12).Children(func() {
+				sectionLabel(c, "添加标签", p)
+				input := textInput(c, &a.bulkTagInput, "例如 项目:甲, 状态:待复核", p, 34)
+				ui.Row(c).Gap(6).Children(func() {
+					add := secondaryButton(c, "添加到所选", p)
+					if add.Clicked() || input.Submitted() {
+						a.bulkAddTags(a.selectedIDs(), splitTagInput(a.bulkTagInput))
+					}
+					remove := dangerQuietButton(c, "移除同名标签", p)
+					if remove.Clicked() {
+						a.bulkRemoveTags(a.selectedIDs(), splitTagInput(a.bulkTagInput))
+					}
 				})
-				button.Margin(0, 0, 5, 0)
-				if button.Clicked() {
-					ids := a.selectedIDs()
-					if len(ids) == 0 {
-						a.notify("请先勾选需要整理的资料", feedback.ToastInfo)
-					} else {
-						a.actionError(a.backend.AddToNode(ids, value.ID))
+				if len(a.tags) > 0 {
+					ui.Row(c).Gap(5).Wrap().Children(func() {
+						for _, tag := range a.tags {
+							value := tag
+							chip := ui.ButtonBase(c).Label(value.Name).Height(26).PaddingX(8).Radius(3).
+								Background(p.chrome).Cursor(ui.CursorPointer).Children(func() {
+								ui.Text(c, "# "+value.Name).FontSize(11).TextColor(p.muted).SingleLine()
+							})
+							if chip.Clicked() {
+								a.bulkTagInput = value.Name
+							}
+						}
+					})
+				}
+
+				horizontalRule(c, p)
+				sectionLabel(c, "虚拟位置", p)
+				ui.Text(c, "勾选表示直接加入该目录；横线表示所选资料只有部分位于这里。子目录中的资料不会让父目录自动变成全选。").
+					FontSize(11).TextColor(p.faint)
+				if len(a.nodes) == 0 {
+					ui.Text(c, "请先在左侧新建虚拟目录").FontSize(12).TextColor(p.faint).Margin(4, 0)
+				}
+				for _, node := range a.nodes {
+					value := node
+					selectedInNode, totalSelected := a.nodePlacement(value.ID)
+					checked := totalSelected > 0 && selectedInNode == totalSelected
+					partial := totalSelected > 0 && selectedInNode > 0 && selectedInNode < totalSelected
+					background := ui.Hex("#00000000")
+					if checked {
+						background = p.selected
+					} else if partial {
+						background = p.accentSoft
+					}
+					countLabel := fmt.Sprintf("%d 项", value.SubtreeCount)
+					if totalSelected > 0 {
+						countLabel = fmt.Sprintf("%d/%d", selectedInNode, totalSelected)
+					}
+					row := ui.ButtonBase(c).Label(value.Name).AlignSelf(ui.Stretch).Height(32).
+						Padding(0, 8, 0, 6+float32(value.Depth)*14).Radius(3).
+						Background(background).Cursor(ui.CursorPointer).Children(func() {
+						ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignItems(ui.Center).Gap(7).Children(func() {
+							triStateMark(c, checked, partial, p)
+							ui.Icon(c, lucide.Folder()).FontSize(15).
+								TextColor(conditionalColor(selectedInNode > 0, p.accent, p.muted))
+							ui.Text(c, value.Name).FontSize(12).
+								FontWeight(boolInt(checked || partial, 600, 450)).
+								TextColor(conditionalColor(checked || partial, p.accent, p.text)).
+								SingleLine().Grow(1).Basis(0).MinWidth(0)
+							ui.Text(c, countLabel).FontSize(10).
+								TextColor(conditionalColor(selectedInNode > 0, p.accent, p.faint)).
+								Shrink(0).TextAlign(ui.End)
+						})
+					})
+					row.Tooltip(fmt.Sprintf("目录含 %d 项（含子目录）；当前所选直接位于此目录 %d/%d 项",
+						value.SubtreeCount, selectedInNode, totalSelected))
+					if row.Clicked() {
+						ids := a.selectedIDs()
+						if len(ids) == 0 {
+							a.notify("请先勾选需要整理的资料", feedback.ToastInfo)
+						} else {
+							a.bulkToggleNode(ids, value, checked)
+						}
 					}
 				}
-			}
+			})
 		})
-
-		ui.Box(c).Grow(1).Basis(0)
-		if a.nodeFilter > 0 {
-			remove := secondaryButton(c, "从当前目录移除所选", p)
-			remove.AlignSelf(ui.Stretch)
-			if remove.Clicked() {
-				ids := a.selectedIDs()
-				if len(ids) > 0 {
-					a.actionError(a.backend.RemoveFromNode(ids, a.nodeFilter))
+		horizontalRule(c, p)
+		ui.Column(c).Padding(10, 14, 12, 14).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, fmt.Sprintf("已选 %d 项", a.bulkSelection.Len())).FontSize(11).
+					TextColor(p.muted).Grow(1).Basis(0)
+				clear := quietButton(c, "清空选择", p)
+				if clear.Clicked() {
+					a.bulkSelection.Clear()
 				}
-			}
-		}
-		clear := quietButton(c, "清空选择", p)
-		clear.AlignSelf(ui.End)
-		if clear.Clicked() {
-			a.bulk = map[string]*bool{}
-		}
+			})
+		})
 	})
 }
 
-func checkboxPointer(a *App, id string) *bool {
-	if a.bulk == nil {
-		a.bulk = map[string]*bool{}
+func (a *App) bulkAddTags(ids, names []string) {
+	if len(ids) == 0 {
+		a.notify("请先勾选需要整理的资料", feedback.ToastInfo)
+		return
 	}
-	if value, ok := a.bulk[id]; ok {
-		return value
+	names = cleanBulkTagNames(names)
+	if len(names) == 0 {
+		a.notify("请输入要添加的标签", feedback.ToastInfo)
+		return
 	}
-	value := false
-	a.bulk[id] = &value
-	return &value
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	type tagUndo struct {
+		name    string
+		ids     []string
+		created bool
+	}
+	existingTags := map[string]bool{}
+	for _, tag := range a.tags {
+		existingTags[tagNameKey(tag.Name)] = true
+	}
+	var changes []tagUndo
+	for _, name := range names {
+		var changed []string
+		for _, item := range a.results {
+			if selected[item.ID] && !itemHasTag(item, name) {
+				changed = append(changed, item.ID)
+			}
+		}
+		if len(changed) > 0 {
+			changes = append(changes, tagUndo{
+				name: name, ids: changed, created: !existingTags[tagNameKey(name)],
+			})
+		}
+	}
+	if err := a.backend.AddTags(ids, names); err != nil {
+		a.notify(err.Error(), feedback.ToastError)
+		return
+	}
+	a.bulkTagInput = ""
+	a.reload()
+	if len(changes) == 0 {
+		a.notify("所选资料已经带有这些标签", feedback.ToastInfo)
+		return
+	}
+	a.notifyUndo("已为所选资料添加标签", func() error {
+		for _, change := range changes {
+			if err := a.backend.RemoveTag(change.ids, change.name); err != nil {
+				return err
+			}
+			if change.created {
+				if err := a.backend.DeleteTag(change.name); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
-var _ = choice.Checkbox
-var _ = library.KindMSG
+func (a *App) bulkRemoveTags(ids, names []string) {
+	if len(ids) == 0 {
+		a.notify("请先勾选需要整理的资料", feedback.ToastInfo)
+		return
+	}
+	names = cleanBulkTagNames(names)
+	if len(names) == 0 {
+		a.notify("请输入要移除的标签", feedback.ToastInfo)
+		return
+	}
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	type tagUndo struct {
+		name string
+		ids  []string
+	}
+	var changes []tagUndo
+	for _, name := range names {
+		var changed []string
+		for _, item := range a.results {
+			if selected[item.ID] && itemHasTag(item, name) {
+				changed = append(changed, item.ID)
+			}
+		}
+		if len(changed) > 0 {
+			changes = append(changes, tagUndo{name: name, ids: changed})
+		}
+	}
+	for _, change := range changes {
+		if err := a.backend.RemoveTag(change.ids, change.name); err != nil {
+			a.notify(err.Error(), feedback.ToastError)
+			a.reload()
+			return
+		}
+	}
+	a.reload()
+	if len(changes) == 0 {
+		a.notify("所选资料没有这些标签", feedback.ToastInfo)
+		return
+	}
+	a.notifyUndo("已从所选资料移除标签", func() error {
+		for _, change := range changes {
+			if err := a.backend.AddTags(change.ids, []string{change.name}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (a *App) bulkToggleNode(ids []string, node library.VirtualNode, remove bool) {
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		selected[id] = true
+	}
+	var existing, missing []string
+	for _, item := range a.results {
+		if !selected[item.ID] {
+			continue
+		}
+		if itemInNode(item, node.ID) {
+			existing = append(existing, item.ID)
+		} else {
+			missing = append(missing, item.ID)
+		}
+	}
+	if remove {
+		if len(existing) == 0 {
+			return
+		}
+		if err := a.backend.RemoveFromNode(existing, node.ID); err != nil {
+			a.notify(err.Error(), feedback.ToastError)
+			return
+		}
+		a.reload()
+		a.notifyUndo(fmt.Sprintf("已从「%s」移除 %d 项资料", node.Name, len(existing)), func() error {
+			return a.backend.AddToNode(existing, node.ID)
+		})
+		return
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if err := a.backend.AddToNode(missing, node.ID); err != nil {
+		a.notify(err.Error(), feedback.ToastError)
+		return
+	}
+	a.reload()
+	a.notifyUndo(fmt.Sprintf("已将 %d 项资料加入「%s」", len(missing), node.Name), func() error {
+		return a.backend.RemoveFromNode(missing, node.ID)
+	})
+}
+
+func (a *App) nodePlacement(nodeID int64) (selected, total int) {
+	total = a.bulkSelection.Len()
+	if total == 0 {
+		return 0, 0
+	}
+	for _, item := range a.results {
+		if a.bulkSelection.Has(item.ID) && itemInNode(item, nodeID) {
+			selected++
+		}
+	}
+	return selected, total
+}
+
+func itemInNode(item library.Item, nodeID int64) bool {
+	for _, location := range item.Locations {
+		if location.NodeID == nodeID {
+			return true
+		}
+	}
+	return false
+}
+
+func itemHasTag(item library.Item, name string) bool {
+	key := tagNameKey(name)
+	for _, tag := range item.Tags {
+		if tagNameKey(tag) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func tagNameKey(name string) string {
+	return strings.ToLower(strings.Join(strings.Fields(name), " "))
+}
+
+func cleanBulkTagNames(names []string) []string {
+	var result []string
+	seen := map[string]bool{}
+	for _, name := range names {
+		name = strings.Join(strings.Fields(name), " ")
+		key := tagNameKey(name)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		result = append(result, name)
+	}
+	return result
+}

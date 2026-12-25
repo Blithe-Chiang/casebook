@@ -53,7 +53,7 @@ func main() {
 			StateKey:             "casebook-main",
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TrafficLightPosition: &mygo.Point{X: 14, Y: 18},
-			BackgroundColor:      "light-dark(#f7f5f0, #151716)",
+			BackgroundColor:      "light-dark(#eef1f5, #171a1e)",
 			Content:              ui.View(uiApp.View),
 		})
 		win.OnClosed(func() {

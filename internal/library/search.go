@@ -64,7 +64,7 @@ func (l *Library) Search(filter SearchFilter) (SearchResult, error) {
 	if len(ids) > limit {
 		ids = ids[:limit]
 	}
-	items, err := l.loadItems(ids, query)
+	items, err := l.loadItems(ids, query, false)
 	if err != nil {
 		return SearchResult{}, err
 	}
@@ -88,6 +88,11 @@ func (l *Library) catalogWhere(filter SearchFilter) (string, []any) {
 		} else {
 			clauses = append(clauses, "i.missing = 0")
 		}
+	}
+	if filter.Unorganized {
+		clauses = append(clauses, `i.status = 'ready' AND i.missing = 0
+			AND NOT EXISTS (SELECT 1 FROM item_tags item_tag WHERE item_tag.item_id = i.id)
+			AND NOT EXISTS (SELECT 1 FROM item_nodes item_node WHERE item_node.item_id = i.id)`)
 	}
 	if filter.NodeID > 0 {
 		clauses = append(clauses, `EXISTS (
@@ -181,11 +186,18 @@ func escapeLike(value string) string {
 	return strings.ReplaceAll(value, `_`, `\_`)
 }
 
-func (l *Library) loadItems(ids []string, query string) ([]Item, error) {
+func (l *Library) loadItems(ids []string, query string, full bool) ([]Item, error) {
 	if len(ids) == 0 {
 		return []Item{}, nil
 	}
-	documents, err := l.loadDocuments(ids)
+	var documents map[string]Document
+	var summaries map[string]documentSummary
+	var err error
+	if full {
+		documents, err = l.loadDocuments(ids)
+	} else {
+		summaries, err = l.loadDocumentSummaries(ids, query)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -215,16 +227,24 @@ func (l *Library) loadItems(ids []string, query string) ([]Item, error) {
 		item.CreatedAt = time.Unix(createdUnix, 0).UTC()
 		item.UpdatedAt = time.Unix(updatedUnix, 0).UTC()
 		item.Tags = []string{}
-		item.Locations = []string{}
-		if document, ok := documents[item.ID]; ok {
-			item.Title = document.Title
-			item.Sender = document.Sender
-			item.Recipients = document.Recipients
-			item.Body = document.Body
-			item.OCRText = document.OCRText
-			item.Attachments = document.Attachments
-			item.MailDate = document.MailDate
-			item.Snippet = snippet(document, query)
+		item.Locations = []VirtualLocation{}
+		if full {
+			if document, ok := documents[item.ID]; ok {
+				item.Title = document.Title
+				item.Sender = document.Sender
+				item.Recipients = document.Recipients
+				item.Body = document.Body
+				item.OCRText = document.OCRText
+				item.Attachments = document.Attachments
+				item.MailDate = document.MailDate
+				item.Snippet = snippet(document, query)
+			}
+		} else if summary, ok := summaries[item.ID]; ok {
+			item.Title = summary.Title
+			item.Sender = summary.Sender
+			item.Recipients = summary.Recipients
+			item.MailDate = summary.MailDate
+			item.Snippet = summary.Snippet
 		}
 		if item.Title == "" {
 			item.Title = filepath.Base(filepath.FromSlash(item.RelPath))
@@ -252,7 +272,7 @@ func (l *Library) loadItems(ids []string, query string) ([]Item, error) {
 			}
 			item.Locations = locations[id]
 			if item.Locations == nil {
-				item.Locations = []string{}
+				item.Locations = []VirtualLocation{}
 			}
 			items = append(items, *item)
 		}
@@ -295,6 +315,97 @@ func (l *Library) loadDocuments(ids []string) (map[string]Document, error) {
 	return result, nil
 }
 
+type documentSummary struct {
+	Title      string
+	Sender     string
+	Recipients string
+	Snippet    string
+	MailDate   time.Time
+}
+
+func (l *Library) loadDocumentSummaries(ids []string, query string) (map[string]documentSummary, error) {
+	result := map[string]documentSummary{}
+	expression, expressionArgs := summarySnippetExpression(strings.TrimSpace(query))
+	for start := 0; start < len(ids); start += 400 {
+		end := min(start+400, len(ids))
+		placeholders, idValues := idArgs(ids[start:end])
+		args := append(append([]any{}, expressionArgs...), idValues...)
+		rows, err := l.derived.Query(`
+			SELECT item_id, title, sender, recipients, mail_date, `+expression+`
+			FROM documents WHERE item_id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var summary documentSummary
+			var itemID string
+			var mailDate int64
+			var rawSnippet string
+			if err := rows.Scan(&itemID, &summary.Title, &summary.Sender, &summary.Recipients,
+				&mailDate, &rawSnippet); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if mailDate > 0 {
+				summary.MailDate = time.Unix(mailDate, 0).UTC()
+			}
+			summary.Snippet = compactSpace(rawSnippet)
+			result[itemID] = summary
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func summarySnippetExpression(query string) (string, []any) {
+	const (
+		prefixChars   = 48
+		tailChars     = 96
+		fallbackChars = 160
+		maxQueryChars = 512
+	)
+	fallbackFields := []string{"body", "ocr_text", "sender", "attachments"}
+	if query == "" {
+		var expression strings.Builder
+		expression.WriteString("CASE")
+		args := make([]any, 0, len(fallbackFields))
+		for _, field := range fallbackFields {
+			expression.WriteString(" WHEN trim(" + field + ") != '' THEN substr(" + field + ", 1, ?)")
+			args = append(args, fallbackChars)
+		}
+		expression.WriteString(" ELSE '' END")
+		return expression.String(), args
+	}
+
+	limit := utf8.RuneCountInString(query) + prefixChars + tailChars
+	if limit < fallbackChars {
+		limit = fallbackChars
+	}
+	if limit > maxQueryChars {
+		limit = maxQueryChars
+	}
+	searchFields := []string{"body", "ocr_text", "title", "sender", "recipients", "attachments"}
+	var expression strings.Builder
+	expression.WriteString("CASE")
+	args := make([]any, 0, len(searchFields)*3+len(fallbackFields))
+	for _, field := range searchFields {
+		expression.WriteString(" WHEN instr(lower(" + field + "), lower(?)) > 0 THEN substr(" +
+			field + ", max(1, instr(lower(" + field + "), lower(?)) - 48), ?)")
+		args = append(args, query, query, limit)
+	}
+	expression.WriteString(" ELSE CASE")
+	for _, field := range fallbackFields {
+		expression.WriteString(" WHEN trim(" + field + ") != '' THEN substr(" + field + ", 1, ?)")
+		args = append(args, fallbackChars)
+	}
+	expression.WriteString(" ELSE '' END END")
+	return expression.String(), args
+}
+
 func (l *Library) tagsForItems(ids []string) (map[string][]string, error) {
 	result := map[string][]string{}
 	for start := 0; start < len(ids); start += 400 {
@@ -325,12 +436,12 @@ func (l *Library) tagsForItems(ids []string) (map[string][]string, error) {
 	return result, nil
 }
 
-func (l *Library) locationsForItems(ids []string) (map[string][]string, error) {
+func (l *Library) locationsForItems(ids []string) (map[string][]VirtualLocation, error) {
 	paths, err := l.nodePaths()
 	if err != nil {
 		return nil, err
 	}
-	result := map[string][]string{}
+	result := map[string][]VirtualLocation{}
 	for start := 0; start < len(ids); start += 400 {
 		end := min(start+400, len(ids))
 		placeholders, args := idArgs(ids[start:end])
@@ -348,7 +459,7 @@ func (l *Library) locationsForItems(ids []string) (map[string][]string, error) {
 				return nil, err
 			}
 			if path := paths[nodeID]; path != "" {
-				result[id] = append(result[id], path)
+				result[id] = append(result[id], VirtualLocation{NodeID: nodeID, Path: path})
 			}
 		}
 		err = rows.Err()
@@ -400,7 +511,7 @@ func (l *Library) nodePaths() (map[int64]string, error) {
 }
 
 func (l *Library) GetItem(id string) (Item, error) {
-	items, err := l.loadItems([]string{id}, "")
+	items, err := l.loadItems([]string{id}, "", true)
 	if err != nil {
 		return Item{}, err
 	}
@@ -416,6 +527,11 @@ func (l *Library) Stats() (Stats, error) {
 		SELECT
 			COUNT(*),
 			COALESCE(SUM(status = 'ready'), 0),
+			COALESCE(SUM(CASE
+				WHEN status = 'ready' AND missing = 0
+					AND NOT EXISTS (SELECT 1 FROM item_tags item_tag WHERE item_tag.item_id = items.id)
+					AND NOT EXISTS (SELECT 1 FROM item_nodes item_node WHERE item_node.item_id = items.id)
+				THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(status = 'queued'), 0),
 			COALESCE(SUM(status = 'processing'), 0),
 			COALESCE(SUM(status = 'failed'), 0),
@@ -423,7 +539,7 @@ func (l *Library) Stats() (Stats, error) {
 			COALESCE(SUM(kind = 'msg'), 0),
 			COALESCE(SUM(kind = 'image'), 0)
 		FROM items`).Scan(
-		&stats.Total, &stats.Ready, &stats.Queued, &stats.Processing,
+		&stats.Total, &stats.Ready, &stats.Unorganized, &stats.Queued, &stats.Processing,
 		&stats.Failed, &stats.Missing, &stats.MSG, &stats.Image,
 	)
 	return stats, err

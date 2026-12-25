@@ -41,9 +41,14 @@ type Library struct {
 	rescan    chan struct{}
 	paused    atomic.Bool
 	watcher   *fsnotify.Watcher
+	onChange  func()
 }
 
 func Init(root, executable, version string) (*Library, error) {
+	return initWithChange(root, executable, version, nil)
+}
+
+func initWithChange(root, executable, version string, onChange func()) (*Library, error) {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -73,18 +78,22 @@ func Init(root, executable, version string) (*Library, error) {
 		_ = os.RemoveAll(hidden)
 		return nil, err
 	}
-	return open(absolute, executable, version)
+	return openResolved(absolute, executable, version, onChange)
 }
 
 func Open(root, executable, version string) (*Library, error) {
+	return openWithChange(root, executable, version, nil)
+}
+
+func openWithChange(root, executable, version string, onChange func()) (*Library, error) {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	return open(absolute, executable, version)
+	return openResolved(absolute, executable, version, onChange)
 }
 
-func open(root, executable, version string) (*Library, error) {
+func openResolved(root, executable, version string, onChange func()) (*Library, error) {
 	hidden := filepath.Join(root, hiddenDirName)
 	manifest, err := readManifest(filepath.Join(hidden, "library.json"))
 	if err != nil {
@@ -146,6 +155,7 @@ func open(root, executable, version string) (*Library, error) {
 		cancel:     cancel,
 		kick:       make(chan struct{}, 1),
 		rescan:     make(chan struct{}, 1),
+		onChange:   onChange,
 	}
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -240,12 +250,19 @@ func (l *Library) Paused() bool {
 func (l *Library) SetPaused(value bool) {
 	l.paused.Store(value)
 	l.signalKick()
+	l.notifyChange()
 }
 
 func (l *Library) signalKick() {
 	select {
 	case l.kick <- struct{}{}:
 	default:
+	}
+}
+
+func (l *Library) notifyChange() {
+	if l.onChange != nil && l.ctx.Err() == nil {
+		l.onChange()
 	}
 }
 

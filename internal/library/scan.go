@@ -36,6 +36,12 @@ func (l *Library) Scan() error {
 	if l.ctx.Err() != nil {
 		return nil
 	}
+	changed := false
+	defer func() {
+		if changed {
+			l.notifyChange()
+		}
+	}()
 	files, err := l.walkFiles()
 	if err != nil {
 		return err
@@ -63,8 +69,9 @@ func (l *Library) Scan() error {
 			delete(remaining, item.relPath)
 			if item.size == file.size && item.mtimeNs == file.mtimeNs {
 				if item.missing {
-					_, _ = l.catalog.Exec(`UPDATE items SET missing = 0, updated_at = ? WHERE id = ?`, now.Unix(), item.id)
-					l.signalKick()
+					if _, updateErr := l.catalog.Exec(`UPDATE items SET missing = 0, updated_at = ? WHERE id = ?`, now.Unix(), item.id); updateErr == nil {
+						changed = true
+					}
 				}
 				continue
 			}
@@ -76,19 +83,23 @@ func (l *Library) Scan() error {
 			if item.processedHash == hash && l.hasDocument(item.id, hash) {
 				status = StatusReady
 			}
-			_, _ = l.catalog.Exec(`
+			if _, updateErr := l.catalog.Exec(`
 				UPDATE items
 				SET size = ?, mtime_ns = ?, content_hash = ?, status = ?, error_code = '',
 					error_detail = '', missing = 0, updated_at = ?
 				WHERE id = ?`,
-				file.size, file.mtimeNs, hash, status, now.Unix(), item.id)
-			if status == StatusQueued {
-				l.signalKick()
+				file.size, file.mtimeNs, hash, status, now.Unix(), item.id); updateErr == nil {
+				changed = true
+				if status == StatusQueued {
+					l.signalKick()
+				}
 			}
 			continue
 		}
 		if !item.missing {
-			_, _ = l.catalog.Exec(`UPDATE items SET missing = 1, updated_at = ? WHERE id = ?`, now.Unix(), item.id)
+			if _, updateErr := l.catalog.Exec(`UPDATE items SET missing = 1, updated_at = ? WHERE id = ?`, now.Unix(), item.id); updateErr == nil {
+				changed = true
+			}
 		}
 	}
 
@@ -155,6 +166,7 @@ func (l *Library) Scan() error {
 				WHERE id = ? AND missing = 1`,
 				target.relPath, target.kind, target.size, target.mtimeNs, status, now.Unix(), item.id)
 			if err == nil {
+				changed = true
 				if status == StatusQueued {
 					l.signalKick()
 				}
@@ -172,6 +184,7 @@ func (l *Library) Scan() error {
 			if err != nil {
 				return err
 			}
+			changed = true
 		}
 	}
 	l.signalKick()

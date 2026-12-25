@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,6 +73,24 @@ func TestLibraryLifecycle(t *testing.T) {
 	if fileHash(t, firstMSG) != beforeFirst || fileHash(t, secondMSG) != beforeSecond || fileHash(t, screenshot) != beforeImage {
 		t.Fatal("initialization or processing modified an original file")
 	}
+	assertUnorganized := func(want int) {
+		t.Helper()
+		stats, err := lib.Stats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.Unorganized != want {
+			t.Fatalf("unorganized stats = %d, want %d", stats.Unorganized, want)
+		}
+		result, err := lib.Search(SearchFilter{Unorganized: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Total != want {
+			t.Fatalf("unorganized search total = %d, want %d", result.Total, want)
+		}
+	}
+	assertUnorganized(3)
 
 	mailResult, err := lib.Search(SearchFilter{Query: "CASEBOOK_MAIL_TOKEN_2026"})
 	if err != nil {
@@ -79,12 +99,40 @@ func TestLibraryLifecycle(t *testing.T) {
 	if mailResult.Total != 2 {
 		t.Fatalf("mail search total = %d, want 2", mailResult.Total)
 	}
+	for _, item := range mailResult.Items {
+		if item.Body != "" || item.OCRText != "" || item.Attachments != "" {
+			t.Fatalf("search result loaded document body: %+v", item)
+		}
+		if !strings.Contains(item.Snippet, "CASEBOOK_MAIL_TOKEN_2026") {
+			t.Fatalf("search snippet = %q, want matching text", item.Snippet)
+		}
+	}
+	firstFull, err := lib.GetItem(mailResult.Items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(firstFull.Body, "CASEBOOK_MAIL_TOKEN_2026") ||
+		!strings.Contains(firstFull.Attachments, "private-attachment-body.txt") {
+		t.Fatalf("detail item did not load full document: %+v", firstFull)
+	}
+	secondPage, err := lib.Search(SearchFilter{Query: "CASEBOOK_MAIL_TOKEN_2026", Limit: 1, Offset: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secondPage.Total != 2 || len(secondPage.Items) != 1 ||
+		secondPage.Items[0].ID == mailResult.Items[0].ID {
+		t.Fatalf("offset search = %+v", secondPage)
+	}
 	ocrResult, err := lib.Search(SearchFilter{Query: "CASEBOOK OCR"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ocrResult.Total != 1 || ocrResult.Items[0].Kind != KindImage {
 		t.Fatalf("OCR search = %+v", ocrResult)
+	}
+	if ocrResult.Items[0].Body != "" || ocrResult.Items[0].OCRText != "" ||
+		!strings.Contains(ocrResult.Items[0].Snippet, "CASEBOOK OCR") {
+		t.Fatalf("OCR summary = %+v", ocrResult.Items[0])
 	}
 	attachmentResult, err := lib.Search(SearchFilter{Query: "ATTACHMENT_ONLY_SECRET"})
 	if err != nil {
@@ -107,6 +155,7 @@ func TestLibraryLifecycle(t *testing.T) {
 	if len(checkFirst.Tags) != 1 || len(checkSecond.Tags) != 0 {
 		t.Fatalf("independent tags = %v / %v", checkFirst.Tags, checkSecond.Tags)
 	}
+	assertUnorganized(2)
 	if err := lib.RenameTag("项目:甲", "项目:归档"); err != nil {
 		t.Fatal(err)
 	}
@@ -139,11 +188,47 @@ func TestLibraryLifecycle(t *testing.T) {
 	if err := lib.AddToNode([]string{first.ID}, rootTwo); err != nil {
 		t.Fatal(err)
 	}
+	if err := lib.AddToNode([]string{second.ID}, rootOne); err != nil {
+		t.Fatal(err)
+	}
+	assertUnorganized(1)
+	if err := lib.AddToNode([]string{second.ID}, childOne); err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := lib.ListNodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodesByID := map[int64]VirtualNode{}
+	for _, node := range nodes {
+		nodesByID[node.ID] = node
+	}
+	if got := nodesByID[rootOne]; got.DirectCount != 1 || got.SubtreeCount != 2 {
+		t.Fatalf("root node counts = %+v, want direct 1 and subtree 2", got)
+	}
+	if got := nodesByID[childOne]; got.DirectCount != 2 || got.SubtreeCount != 2 {
+		t.Fatalf("child node counts = %+v, want direct 2 and subtree 2", got)
+	}
+	if got := nodesByID[rootTwo]; got.DirectCount != 1 || got.SubtreeCount != 1 {
+		t.Fatalf("second tree counts = %+v, want direct 1 and subtree 1", got)
+	}
+	checkFirst, _ = lib.GetItem(first.ID)
+	if len(checkFirst.Locations) != 2 ||
+		checkFirst.Locations[0].NodeID == 0 || checkFirst.Locations[0].Path == "" {
+		t.Fatalf("typed locations = %+v", checkFirst.Locations)
+	}
+	impact, err := lib.NodeDeletionImpact(childOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if impact.NodeCount != 1 || impact.LinkCount != 2 || impact.ItemCount != 2 || impact.RetainedItemCount != 2 {
+		t.Fatalf("child deletion impact = %+v", impact)
+	}
 	treeResult, err := lib.Search(SearchFilter{NodeID: rootOne})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if treeResult.Total != 1 {
+	if treeResult.Total != 2 {
 		t.Fatalf("subtree result total = %d", treeResult.Total)
 	}
 	if err := lib.DeleteNode(childOne); err != nil {
@@ -359,6 +444,86 @@ func TestDerivedIndexCanBeRebuilt(t *testing.T) {
 	item, _ := lib.GetItem(itemID)
 	if len(item.Tags) != 1 || item.Tags[0] != "不能丢失" {
 		t.Fatalf("tags after derived rebuild = %v", item.Tags)
+	}
+}
+
+func TestVirtualNodeSiblingNamesStayUnique(t *testing.T) {
+	root := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := Init(root, executable, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+
+	projects, err := lib.CreateNode(0, "项目")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.CreateNode(0, " 项目 "); err == nil {
+		t.Fatal("duplicate root name was accepted after normalization")
+	}
+	archive, err := lib.CreateNode(0, "年度归档")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := lib.CreateNode(projects, "甲项目")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.CreateNode(projects, "甲项目"); err == nil {
+		t.Fatal("duplicate child name was accepted under the same parent")
+	}
+	otherChild, err := lib.CreateNode(archive, "甲项目")
+	if err != nil {
+		t.Fatalf("same name under a different parent was rejected: %v", err)
+	}
+	if _, err := lib.CreateNode(projects, "Contracts"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lib.CreateNode(projects, " contracts "); err == nil {
+		t.Fatal("case-insensitive duplicate sibling was accepted")
+	}
+	if err := lib.RenameNode(otherChild, "甲项目"); err != nil {
+		t.Fatalf("renaming a node to its current name failed: %v", err)
+	}
+	if err := lib.RenameNode(otherChild, "甲项目"); err != nil {
+		t.Fatalf("unchanged node name should be allowed: %v", err)
+	}
+	if _, err := lib.CreateNode(archive, "乙项目"); err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.RenameNode(otherChild, " 乙项目 "); err == nil {
+		t.Fatal("rename to an existing sibling name was accepted")
+	}
+	if err := lib.RenameNode(child, "甲项目"); err != nil {
+		t.Fatalf("renaming to the same unchanged name failed: %v", err)
+	}
+	if err := lib.RenameNode(archive, "项目"); err == nil {
+		t.Fatal("rename to an existing root sibling name was accepted")
+	}
+}
+
+func TestLibraryChangeCallback(t *testing.T) {
+	root := t.TempDir()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changes atomic.Int64
+	lib, err := initWithChange(root, executable, "test", func() {
+		changes.Add(1)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+	lib.SetPaused(true)
+	if changes.Load() == 0 {
+		t.Fatal("pausing the library did not notify listeners")
 	}
 }
 

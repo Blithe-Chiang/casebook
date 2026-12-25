@@ -8,11 +8,13 @@ import (
 )
 
 type Manager struct {
-	mu         sync.RWMutex
-	executable string
-	version    string
-	config     *config.Store
-	library    *Library
+	mu           sync.RWMutex
+	listenerMu   sync.RWMutex
+	executable   string
+	version      string
+	config       *config.Store
+	library      *Library
+	onChangeFunc func()
 }
 
 func NewManager(executable, version string, cfg *config.Store) *Manager {
@@ -25,7 +27,7 @@ func (m *Manager) Init(root string) error {
 	if m.library != nil {
 		return errors.New("请先关闭当前资料库")
 	}
-	opened, err := Init(root, m.executable, m.version)
+	opened, err := initWithChange(root, m.executable, m.version, m.emitChange)
 	if err != nil {
 		return err
 	}
@@ -40,7 +42,7 @@ func (m *Manager) Open(root string) error {
 	if m.library != nil {
 		return errors.New("请先关闭当前资料库")
 	}
-	opened, err := Open(root, m.executable, m.version)
+	opened, err := openWithChange(root, m.executable, m.version, m.emitChange)
 	if err != nil {
 		return err
 	}
@@ -65,6 +67,21 @@ func (m *Manager) CurrentRoot() string {
 		return ""
 	}
 	return m.library.Root()
+}
+
+func (m *Manager) SetOnChange(callback func()) {
+	m.listenerMu.Lock()
+	defer m.listenerMu.Unlock()
+	m.onChangeFunc = callback
+}
+
+func (m *Manager) emitChange() {
+	m.listenerMu.RLock()
+	callback := m.onChangeFunc
+	m.listenerMu.RUnlock()
+	if callback != nil {
+		callback()
+	}
 }
 
 func (m *Manager) Recent() []string {
@@ -187,6 +204,14 @@ func (m *Manager) DeleteNode(id int64) error {
 		return err
 	}
 	return library.DeleteNode(id)
+}
+
+func (m *Manager) NodeDeletionImpact(id int64) (NodeDeletionImpact, error) {
+	library, err := m.current()
+	if err != nil {
+		return NodeDeletionImpact{}, err
+	}
+	return library.NodeDeletionImpact(id)
 }
 
 func (m *Manager) AddToNode(ids []string, nodeID int64) error {

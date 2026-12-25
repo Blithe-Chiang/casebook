@@ -198,8 +198,21 @@ func displayTagName(value string) string {
 
 func (l *Library) ListNodes() ([]VirtualNode, error) {
 	rows, err := l.catalog.Query(`
-		SELECT id, parent_id, tree_id, name
-		FROM virtual_nodes ORDER BY tree_id, sort_order, id`)
+		WITH RECURSIVE descendants(root_id, node_id) AS (
+			SELECT id, id FROM virtual_nodes
+			UNION ALL
+			SELECT descendants.root_id, child.id
+			FROM descendants
+			JOIN virtual_nodes child ON child.parent_id = descendants.node_id
+		)
+		SELECT node.id, node.parent_id, node.tree_id, node.name,
+			(SELECT COUNT(*) FROM item_nodes direct_link WHERE direct_link.node_id = node.id),
+			(SELECT COUNT(DISTINCT subtree_link.item_id)
+			 FROM descendants
+			 JOIN item_nodes subtree_link ON subtree_link.node_id = descendants.node_id
+			 WHERE descendants.root_id = node.id)
+		FROM virtual_nodes node
+		ORDER BY node.tree_id, node.sort_order, node.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +220,8 @@ func (l *Library) ListNodes() ([]VirtualNode, error) {
 	var nodes []VirtualNode
 	for rows.Next() {
 		var node VirtualNode
-		if err := rows.Scan(&node.ID, &node.ParentID, &node.TreeID, &node.Name); err != nil {
+		if err := rows.Scan(&node.ID, &node.ParentID, &node.TreeID, &node.Name,
+			&node.DirectCount, &node.SubtreeCount); err != nil {
 			return nil, err
 		}
 		nodes = append(nodes, node)
@@ -229,6 +243,41 @@ func (l *Library) ListNodes() ([]VirtualNode, error) {
 	return nodes, nil
 }
 
+func (l *Library) NodeDeletionImpact(id int64) (NodeDeletionImpact, error) {
+	if id <= 0 {
+		return NodeDeletionImpact{}, errors.New("虚拟目录无效")
+	}
+	var impact NodeDeletionImpact
+	err := l.catalog.QueryRow(`
+		WITH RECURSIVE subtree(id) AS (
+			SELECT id FROM virtual_nodes WHERE id = ?
+			UNION ALL
+			SELECT child.id FROM virtual_nodes child
+			JOIN subtree parent ON child.parent_id = parent.id
+		)
+		SELECT
+			(SELECT COUNT(*) FROM subtree),
+			(SELECT COUNT(*) FROM item_nodes WHERE node_id IN subtree),
+			(SELECT COUNT(DISTINCT item_id) FROM item_nodes WHERE node_id IN subtree),
+			(SELECT COUNT(DISTINCT inside.item_id)
+			 FROM item_nodes inside
+			 WHERE inside.node_id IN subtree
+			   AND EXISTS (
+				SELECT 1 FROM item_nodes outside
+				WHERE outside.item_id = inside.item_id
+				  AND outside.node_id NOT IN subtree
+			   ))`, id).Scan(
+		&impact.NodeCount, &impact.LinkCount, &impact.ItemCount, &impact.RetainedItemCount,
+	)
+	if err != nil {
+		return NodeDeletionImpact{}, err
+	}
+	if impact.NodeCount == 0 {
+		return NodeDeletionImpact{}, errors.New("虚拟目录不存在")
+	}
+	return impact, nil
+}
+
 func (l *Library) CreateNode(parentID int64, name string) (int64, error) {
 	name = displayTagName(name)
 	if name == "" {
@@ -246,6 +295,13 @@ func (l *Library) CreateNode(parentID int64, name string) (int64, error) {
 			return 0, errors.New("父目录不存在")
 		}
 		treeID = storedTree
+	}
+	duplicate, err := siblingNodeNameExists(transaction, parentID, normalizeTag(name), 0)
+	if err != nil {
+		return 0, err
+	}
+	if duplicate {
+		return 0, errors.New("同一级已存在同名虚拟目录")
 	}
 	result, err := transaction.Exec(`
 		INSERT INTO virtual_nodes (parent_id, tree_id, name, sort_order, created_at)
@@ -274,7 +330,26 @@ func (l *Library) RenameNode(id int64, name string) error {
 	if name == "" {
 		return errors.New("目录名称不能为空")
 	}
-	result, err := l.catalog.Exec(`UPDATE virtual_nodes SET name = ? WHERE id = ?`, name, id)
+	transaction, err := l.catalog.Begin()
+	if err != nil {
+		return err
+	}
+	defer transaction.Rollback()
+	var parentID int64
+	if err := transaction.QueryRow(`SELECT parent_id FROM virtual_nodes WHERE id = ?`, id).Scan(&parentID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("虚拟目录不存在")
+		}
+		return err
+	}
+	duplicate, err := siblingNodeNameExists(transaction, parentID, normalizeTag(name), id)
+	if err != nil {
+		return err
+	}
+	if duplicate {
+		return errors.New("同一级已存在同名虚拟目录")
+	}
+	result, err := transaction.Exec(`UPDATE virtual_nodes SET name = ? WHERE id = ?`, name, id)
 	if err != nil {
 		return err
 	}
@@ -282,7 +357,26 @@ func (l *Library) RenameNode(id int64, name string) error {
 	if affected == 0 {
 		return errors.New("虚拟目录不存在")
 	}
-	return nil
+	return transaction.Commit()
+}
+
+func siblingNodeNameExists(transaction *sql.Tx, parentID int64, normalized string, excludeID int64) (bool, error) {
+	rows, err := transaction.Query(`SELECT id, name FROM virtual_nodes WHERE parent_id = ?`, parentID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return false, err
+		}
+		if id != excludeID && normalizeTag(name) == normalized {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (l *Library) DeleteNode(id int64) error {
