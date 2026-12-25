@@ -27,7 +27,8 @@ func (m *Manager) Init(root string) error {
 	if m.library != nil {
 		return errors.New("请先关闭当前资料库")
 	}
-	opened, err := initWithChange(root, m.executable, m.version, m.emitChange)
+	mode := m.config.Load().OCR.Mode
+	opened, err := initWithOCRMode(root, m.executable, m.version, mode, m.emitChange)
 	if err != nil {
 		return err
 	}
@@ -42,7 +43,8 @@ func (m *Manager) Open(root string) error {
 	if m.library != nil {
 		return errors.New("请先关闭当前资料库")
 	}
-	opened, err := openWithChange(root, m.executable, m.version, m.emitChange)
+	mode := m.config.Load().OCR.Mode
+	opened, err := openWithOCRMode(root, m.executable, m.version, mode, m.emitChange)
 	if err != nil {
 		return err
 	}
@@ -236,6 +238,47 @@ func (m *Manager) Retry(id string) error {
 		return err
 	}
 	return library.Retry(id)
+}
+
+func (m *Manager) OCRInfo() (OCRInfo, error) {
+	library, err := m.current()
+	if err != nil {
+		return OCRInfo{}, err
+	}
+	return library.OCRInfo()
+}
+
+func (m *Manager) SetOCRSettings(mode string) error {
+	normalized, err := config.NormalizeOCRMode(mode)
+	if err != nil {
+		return err
+	}
+	if err := m.config.SaveOCR(normalized); err != nil {
+		return err
+	}
+	m.mu.RLock()
+	library := m.library
+	m.mu.RUnlock()
+	if library != nil {
+		return library.SetOCRMode(normalized)
+	}
+	return nil
+}
+
+func (m *Manager) ReidentifyImages() (OCRReidentifyImpact, error) {
+	library, err := m.current()
+	if err != nil {
+		return OCRReidentifyImpact{}, err
+	}
+	return library.ReidentifyImages()
+}
+
+func (m *Manager) ReidentifyImage(id string) error {
+	library, err := m.current()
+	if err != nil {
+		return err
+	}
+	return library.ReidentifyImage(id)
 }
 
 func (m *Manager) Scan() error {

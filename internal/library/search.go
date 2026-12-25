@@ -82,6 +82,10 @@ func (l *Library) catalogWhere(filter SearchFilter) (string, []any) {
 		clauses = append(clauses, "i.status = ?")
 		args = append(args, filter.Status)
 	}
+	if filter.RefreshStatus != "" {
+		clauses = append(clauses, "i.refresh_status = ?")
+		args = append(args, filter.RefreshStatus)
+	}
 	if filter.Missing != nil {
 		if *filter.Missing {
 			clauses = append(clauses, "i.missing = 1")
@@ -204,7 +208,9 @@ func (l *Library) loadItems(ids []string, query string, full bool) ([]Item, erro
 	placeholders, args := idArgs(ids)
 	rows, err := l.catalog.Query(`
 		SELECT id, rel_path, kind, status, error_code, error_detail,
-			content_hash, processed_hash, size, mtime_ns, missing, created_at, updated_at
+			content_hash, processed_hash, ocr_engine, ocr_engine_version, ocr_signature,
+			refresh_status, refresh_error_code, refresh_error_detail,
+			size, mtime_ns, missing, created_at, updated_at
 		FROM items WHERE id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, err
@@ -217,7 +223,9 @@ func (l *Library) loadItems(ids []string, query string, full bool) ([]Item, erro
 		var mtimeNs, createdUnix, updatedUnix int64
 		var missing int
 		if err := rows.Scan(&item.ID, &item.RelPath, &item.Kind, &item.Status, &errorCode,
-			&item.ErrorDetail, &item.ContentHash, &item.ProcessedHash, &item.Size,
+			&item.ErrorDetail, &item.ContentHash, &item.ProcessedHash, &item.OCREngine,
+			&item.OCRVersion, &item.OCRSignature, &item.RefreshStatus,
+			&item.RefreshError, &item.RefreshDetail, &item.Size,
 			&mtimeNs, &missing, &createdUnix, &updatedUnix); err != nil {
 			return nil, err
 		}
@@ -532,15 +540,16 @@ func (l *Library) Stats() (Stats, error) {
 					AND NOT EXISTS (SELECT 1 FROM item_tags item_tag WHERE item_tag.item_id = items.id)
 					AND NOT EXISTS (SELECT 1 FROM item_nodes item_node WHERE item_node.item_id = items.id)
 				THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(status = 'queued'), 0),
-			COALESCE(SUM(status = 'processing'), 0),
+			COALESCE(SUM(status = 'queued' OR refresh_status = 'queued'), 0),
+			COALESCE(SUM(status = 'processing' OR refresh_status = 'processing'), 0),
 			COALESCE(SUM(status = 'failed'), 0),
+			COALESCE(SUM(refresh_status = 'failed'), 0),
 			COALESCE(SUM(missing = 1), 0),
 			COALESCE(SUM(kind = 'msg'), 0),
 			COALESCE(SUM(kind = 'image'), 0)
 		FROM items`).Scan(
 		&stats.Total, &stats.Ready, &stats.Unorganized, &stats.Queued, &stats.Processing,
-		&stats.Failed, &stats.Missing, &stats.MSG, &stats.Image,
+		&stats.Failed, &stats.RefreshFailed, &stats.Missing, &stats.MSG, &stats.Image,
 	)
 	return stats, err
 }

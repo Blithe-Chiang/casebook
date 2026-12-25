@@ -609,6 +609,14 @@ func statusLabel(item library.Item) string {
 	if item.Missing {
 		return "缺失"
 	}
+	switch item.RefreshStatus {
+	case library.StatusQueued:
+		return "等待重新识别"
+	case library.StatusProcessing:
+		return "重新识别中"
+	case library.StatusFailed:
+		return "重新识别失败"
+	}
 	switch item.Status {
 	case library.StatusReady:
 		return "已完成"
@@ -624,8 +632,11 @@ func statusLabel(item library.Item) string {
 }
 
 func statusColor(item library.Item, p palette) ui.Color {
-	if item.Missing || item.Status == library.StatusFailed {
+	if item.Missing || item.Status == library.StatusFailed || item.RefreshStatus == library.StatusFailed {
 		return p.danger
+	}
+	if item.RefreshStatus == library.StatusProcessing {
+		return p.accent
 	}
 	switch item.Status {
 	case library.StatusReady:
@@ -640,6 +651,14 @@ func statusColor(item library.Item, p palette) ui.Color {
 func statusIcon(item library.Item) *ui.SVG {
 	if item.Missing {
 		return lucide.FileX()
+	}
+	switch item.RefreshStatus {
+	case library.StatusQueued:
+		return lucide.Clock3()
+	case library.StatusProcessing:
+		return lucide.Clock()
+	case library.StatusFailed:
+		return lucide.CircleAlert()
 	}
 	switch item.Status {
 	case library.StatusReady:

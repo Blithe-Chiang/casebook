@@ -11,6 +11,7 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
 	"casebook/internal/library"
+	"casebook/internal/ocr"
 )
 
 func (a *App) detailPanel(c *ui.Context, p palette) {
@@ -46,6 +47,27 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 			if open.Clicked() {
 				a.openItem(*item)
 			}
+			canReidentify := item.Kind == library.KindImage &&
+				item.Status == library.StatusReady &&
+				!item.Missing &&
+				item.RefreshStatus != library.StatusQueued &&
+				item.RefreshStatus != library.StatusProcessing
+			if canReidentify {
+				label := "重新识别"
+				if item.RefreshStatus == library.StatusFailed {
+					label = "重试重新识别"
+				}
+				reidentify := secondaryButton(c, label, p)
+				reidentify.Tooltip("使用当前首选 OCR 引擎重新识别这张图片；成功后才替换现有文本")
+				if reidentify.Clicked() {
+					err := a.backend.ReidentifyImage(item.ID)
+					if err == nil {
+						a.notify("已加入重新识别队列", feedback.ToastSuccess)
+						a.refreshOCRInfo()
+					}
+					a.actionError(err)
+				}
+			}
 			if item.Status == library.StatusFailed {
 				retry := secondaryButton(c, "重试处理", p)
 				if retry.Clicked() {
@@ -69,6 +91,9 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 					ui.Icon(c, kindIcon).FontSize(14).TextColor(p.faint)
 					ui.Text(c, detailMeta(*item)).FontSize(11).TextColor(p.faint)
 				})
+				if item.Kind == library.KindImage && item.OCREngine != "" {
+					detailInfoRow(c, p, "OCR 引擎", ocrSourceLabel(*item))
+				}
 
 				if item.Kind == library.KindImage && a.preview != nil && a.previewID == item.ID {
 					ui.Box(c).AlignSelf(ui.Stretch).Height(220).Padding(8).Radius(3).
@@ -87,6 +112,16 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 					ui.Box(c).AlignSelf(ui.Stretch).Padding(10, 12).Radius(3).
 						Background(p.danger.Mix(p.panel, 0.86)).Children(func() {
 						ui.Text(c, item.ErrorDetail).FontSize(12).TextColor(p.danger)
+					})
+				}
+				if item.RefreshDetail != "" {
+					ui.Box(c).AlignSelf(ui.Stretch).Padding(10, 12).Radius(3).
+						Background(p.warning.Mix(p.panel, 0.88)).Children(func() {
+						ui.Column(c).Gap(2).Children(func() {
+							ui.Text(c, "重新识别失败").FontSize(11).FontWeight(650).TextColor(p.warning)
+							ui.Text(c, item.RefreshDetail+"；当前仍保留上一次成功的 OCR 文本。").
+								FontSize(12).TextColor(p.text)
+						})
 					})
 				}
 
@@ -214,6 +249,27 @@ func detailMeta(item library.Item) string {
 		parts = append(parts, item.MailDate.Format("2006-01-02"))
 	}
 	return strings.Join(parts, " · ")
+}
+
+func ocrSourceLabel(item library.Item) string {
+	switch item.OCREngine {
+	case ocr.EngineWindowsOCR:
+		return "Windows 自带 OCR"
+	case ocr.EngineWeChatOCR:
+		if item.OCRVersion != "" {
+			return "微信 OCR · " + item.OCRVersion
+		}
+		return "微信 OCR"
+	case ocr.EngineAppleVision:
+		return "macOS 系统文字识别"
+	case ocr.EngineUnsupported:
+		return "系统 OCR"
+	default:
+		if item.OCREngine != "" {
+			return item.OCREngine
+		}
+		return "尚未记录"
+	}
 }
 
 func kindLabel(kind string) string {

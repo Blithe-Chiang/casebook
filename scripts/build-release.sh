@@ -31,8 +31,13 @@ MYGO_LDFLAGS="-X main.version=$VERSION" \
 
 APP="$STAGE/darwin-arm64/$APP_NAME.app"
 EXE="$STAGE/windows-amd64/$APP_NAME.exe"
+WCOCR_SOURCE="$ROOT/resources/wcocr/wcocr.dll"
 if [[ ! -d "$APP" || ! -f "$EXE" ]]; then
   echo "MyGo 构建产物缺失：$APP 或 $EXE" >&2
+  exit 1
+fi
+if [[ ! -f "$WCOCR_SOURCE" || "$(shasum -a 256 "$WCOCR_SOURCE" | awk '{print $1}')" != "a349ce3dd72014cadf2e11882334292d76010b91fbe32ac28e015943f2055a90" ]]; then
+  echo "Windows OCR 桥接文件缺失或校验失败：$WCOCR_SOURCE" >&2
   exit 1
 fi
 if [[ "$(lipo -archs "$APP/Contents/MacOS/$APP_NAME")" != "arm64" ]]; then
@@ -53,11 +58,21 @@ echo "==> Running packaged acceptance loop"
 go run ./tools/acceptance -binary "$APP/Contents/MacOS/$APP_NAME"
 
 echo "==> Packaging"
+cp "$WCOCR_SOURCE" "$STAGE/windows-amd64/wcocr.dll"
+cp "$ROOT/resources/wcocr/LICENSE" "$STAGE/windows-amd64/WCOCR-LICENSE.txt"
+cp "$ROOT/resources/wcocr/README.md" "$STAGE/windows-amd64/WCOCR-NOTICE.md"
+for forbidden in WeChatOCR.exe wxocr.dll mmmojo.dll mmmojo_64.dll; do
+  if find "$STAGE/windows-amd64" -type f -iname "$forbidden" -print -quit | grep -q .; then
+    echo "Windows 发布包不得包含腾讯 OCR 组件：$forbidden" >&2
+    exit 1
+  fi
+done
 ditto -c -k --norsrc --noextattr --keepParent "$APP" \
   "$OUT/$APP_NAME-$VERSION-macos-arm64.zip"
 (
   cd "$STAGE/windows-amd64"
-  zip -q -X "$OUT/$APP_NAME-$VERSION-windows-amd64.zip" "$APP_NAME.exe"
+  zip -q -X "$OUT/$APP_NAME-$VERSION-windows-amd64.zip" \
+    "$APP_NAME.exe" wcocr.dll WCOCR-LICENSE.txt WCOCR-NOTICE.md
 )
 (
   cd "$OUT"

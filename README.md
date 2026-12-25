@@ -3,7 +3,7 @@
 > 面向 Windows 与 macOS 的完全离线个人归档工具。  
 > 以现有目录为资料库，自动识别 Outlook `.msg` 邮件和截图，通过人工标签、虚拟目录与全文检索找回内容。
 
-当前版本：**0.1.0**
+当前版本：**0.2.0**
 
 ## V1 已确认的产品方向
 
@@ -21,12 +21,21 @@
 ## 快速使用
 
 1. 从 GitHub Release 下载对应平台的归档。
-2. macOS 解压 `.app`，Windows 解压 `.exe`。
+2. macOS 解压 `.app`；Windows 解压 `Casebook.exe`、`wcocr.dll` 和随附的 OCR 说明文件，并保持它们位于同一目录。
 3. 启动 Casebook，选择一个目录并确认创建资料库。
 4. 把 `.msg`、`.png`、`.jpg`、`.jpeg` 放入资料库；应用自动发现并后台处理。
 5. 在“资料库”搜索，在“整理”中批量加标签或放入多个虚拟目录。
 
 原文件不会被移动或改写。所有数据和索引都在资料库的隐藏 `.casebook/` 中，整个目录就是备份和跨平台迁移单位。
+
+## OCR 引擎
+
+- macOS 使用系统 Vision framework。
+- Windows 默认使用 `Windows.Media.Ocr`，也可以在“设置”中选择微信 OCR 或“自动（优先微信 OCR）”。
+- 微信 OCR 是实验性选项，需要本机已安装微信 3.x 或 Weixin 4.x。Casebook 会自动探测插件和运行目录；不随包提供腾讯的 `WeChatOCR.exe`、`wxocr.dll`、模型或 `mmmojo`。
+- Windows 包附带的 `wcocr.dll` 只是调用本机微信组件的桥接层。微信组件缺失、初始化失败或识别失败时会自动回退 Windows 自带 OCR。
+- 切换 OCR 引擎不会自动重跑已有图片。应用会提示由其他引擎识别的图片，可在设置中批量重新识别，也可在图片详情中单张重新识别。重新识别期间已有 OCR 文本保持可用，只有新结果成功后才替换索引。
+- 微信 OCR 仅支持 Windows x64，并受本机微信版本和上游组件的 CPU（AVX2）要求限制。
 
 ## 开发与验收
 
@@ -36,7 +45,7 @@ go tool mygo vet
 bash scripts/build-release.sh
 ```
 
-`scripts/build-release.sh` 会构建 macOS arm64 `.app` 与 Windows amd64 单 EXE，使用打包后的可执行文件运行真实 worker 验收，再生成 ZIP 与 `SHA256SUMS.txt`。
+`scripts/build-release.sh` 会构建 macOS arm64 `.app` 与 Windows amd64 版本，Windows ZIP 包含 `Casebook.exe`、`wcocr.dll` 和桥接组件说明；随后使用打包后的可执行文件运行真实 worker 验收，再生成 ZIP 与 `SHA256SUMS.txt`。
 
 ## 文档导航
 

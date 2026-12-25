@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"casebook/internal/ocr"
 	"casebook/internal/worker"
 )
 
@@ -28,7 +30,7 @@ func (l *Library) processingLoop() {
 			}
 			continue
 		}
-		itemID, ok := l.nextQueued()
+		itemID, refresh, ok := l.nextQueued()
 		if !ok {
 			select {
 			case <-l.ctx.Done():
@@ -37,44 +39,72 @@ func (l *Library) processingLoop() {
 			}
 			continue
 		}
-		l.processItem(itemID)
+		l.processItem(itemID, refresh)
 		l.signalKick()
 	}
 }
 
-func (l *Library) nextQueued() (string, bool) {
+func (l *Library) nextQueued() (string, bool, bool) {
 	var id string
 	err := l.catalog.QueryRow(`
 		SELECT id FROM items
 		WHERE status = ? AND missing = 0
 		ORDER BY updated_at ASC, id ASC LIMIT 1`, StatusQueued).Scan(&id)
-	return id, err == nil
+	if err == nil {
+		return id, false, true
+	}
+	err = l.catalog.QueryRow(`
+		SELECT id FROM items
+		WHERE status = ? AND refresh_status = ? AND missing = 0
+		ORDER BY updated_at ASC, id ASC LIMIT 1`, StatusReady, StatusQueued).Scan(&id)
+	return id, true, err == nil
 }
 
 type workItem struct {
-	id          string
-	relPath     string
-	kind        string
-	contentHash string
-	status      string
+	id            string
+	relPath       string
+	kind          string
+	contentHash   string
+	processedHash string
+	status        string
+	refreshStatus string
 }
 
-func (l *Library) processItem(id string) {
+func (l *Library) processItem(id string, refresh bool) {
 	var item workItem
 	err := l.catalog.QueryRow(`
-		SELECT id, rel_path, kind, content_hash, status
-		FROM items WHERE id = ?`, id).Scan(&item.id, &item.relPath, &item.kind, &item.contentHash, &item.status)
+		SELECT id, rel_path, kind, content_hash, processed_hash, status, refresh_status
+		FROM items WHERE id = ?`, id).Scan(
+		&item.id, &item.relPath, &item.kind, &item.contentHash, &item.processedHash,
+		&item.status, &item.refreshStatus,
+	)
 	if err != nil || item.contentHash == "" {
 		return
 	}
-	if l.copyDerived(item) {
+	if refresh {
+		if item.status != StatusReady || item.refreshStatus != StatusQueued {
+			return
+		}
+	} else if item.status != StatusQueued {
+		return
+	}
+	if item.processedHash != item.contentHash && l.copyDerived(item) {
 		l.notifyChange()
 		return
 	}
-	result, err := l.catalog.Exec(`
-		UPDATE items SET status = ?, error_code = '', error_detail = '', updated_at = ?
-		WHERE id = ? AND status = ? AND content_hash = ?`,
-		StatusProcessing, time.Now().Unix(), item.id, StatusQueued, item.contentHash)
+	var result sql.Result
+	if refresh {
+		result, err = l.catalog.Exec(`
+			UPDATE items
+			SET refresh_status = ?, refresh_error_code = '', refresh_error_detail = '', updated_at = ?
+			WHERE id = ? AND status = ? AND refresh_status = ? AND content_hash = ?`,
+			StatusProcessing, time.Now().Unix(), item.id, StatusReady, StatusQueued, item.contentHash)
+	} else {
+		result, err = l.catalog.Exec(`
+			UPDATE items SET status = ?, error_code = '', error_detail = '', updated_at = ?
+			WHERE id = ? AND status = ? AND content_hash = ?`,
+			StatusProcessing, time.Now().Unix(), item.id, StatusQueued, item.contentHash)
+	}
 	if err != nil {
 		return
 	}
@@ -88,15 +118,20 @@ func (l *Library) processItem(id string) {
 	inputPath := filepath.Join(l.root, filepath.FromSlash(item.relPath))
 	jobDir := filepath.Join(l.hidden, "tmp", "jobs", newID())
 	if err := os.MkdirAll(jobDir, 0o700); err != nil {
-		l.markFailed(item.id, item.contentHash, "io-error", "无法创建隔离处理任务")
+		l.markFailed(item, refresh, "io-error", "无法创建隔离处理任务")
 		return
 	}
 	defer os.RemoveAll(jobDir)
 	jobPath := filepath.Join(jobDir, "job.json")
 	outputPath := filepath.Join(jobDir, "result.json")
-	jobData, _ := json.Marshal(worker.Job{Kind: item.kind, Input: inputPath, Output: outputPath})
+	jobData, _ := json.Marshal(worker.Job{
+		Kind:   item.kind,
+		Input:  inputPath,
+		Output: outputPath,
+		OCR:    l.ocrOptions(),
+	})
 	if err := os.WriteFile(jobPath, jobData, 0o600); err != nil {
-		l.markFailed(item.id, item.contentHash, "io-error", "无法创建隔离处理任务")
+		l.markFailed(item, refresh, "io-error", "无法创建隔离处理任务")
 		return
 	}
 
@@ -111,18 +146,18 @@ func (l *Library) processItem(id string) {
 		return
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		l.markFailed(item.id, item.contentHash, "timeout", "单个文件处理超过 5 分钟安全上限")
+		l.markFailed(item, refresh, "timeout", "单个文件处理超过 5 分钟安全上限")
 		return
 	}
 
 	resultData, readErr := os.ReadFile(outputPath)
 	if readErr != nil {
-		l.markFailed(item.id, item.contentHash, "worker-failed", "隔离处理进程异常退出")
+		l.markFailed(item, refresh, "worker-failed", "隔离处理进程异常退出")
 		return
 	}
 	var parsed worker.Result
 	if json.Unmarshal(resultData, &parsed) != nil {
-		l.markFailed(item.id, item.contentHash, "worker-failed", "隔离处理结果无效")
+		l.markFailed(item, refresh, "worker-failed", "隔离处理结果无效")
 		return
 	}
 	if !parsed.OK {
@@ -134,14 +169,20 @@ func (l *Library) processItem(id string) {
 		if detail == "" {
 			detail = "处理失败"
 		}
-		l.markFailed(item.id, item.contentHash, code, detail)
+		l.markFailed(item, refresh, code, detail)
 		return
 	}
 
 	var currentHash string
 	if err := l.catalog.QueryRow(`SELECT content_hash FROM items WHERE id = ?`, item.id).Scan(&currentHash); err != nil || currentHash != item.contentHash {
 		if err == nil {
-			_, _ = l.catalog.Exec(`UPDATE items SET status = ? WHERE id = ? AND status = ?`, StatusQueued, item.id, StatusProcessing)
+			if refresh {
+				_, _ = l.catalog.Exec(`
+					UPDATE items SET refresh_status = '' WHERE id = ? AND status = ? AND refresh_status = ?`,
+					item.id, StatusReady, StatusProcessing)
+			} else {
+				_, _ = l.catalog.Exec(`UPDATE items SET status = ? WHERE id = ? AND status = ?`, StatusQueued, item.id, StatusProcessing)
+			}
 		}
 		return
 	}
@@ -158,20 +199,64 @@ func (l *Library) processItem(id string) {
 		MailDate:    parsed.MailDate,
 	}
 	if err := l.storeDocument(document); err != nil {
-		l.markFailed(item.id, item.contentHash, "index-failed", "无法写入本地搜索索引")
+		l.markFailed(item, refresh, "index-failed", "无法写入本地搜索索引")
 		return
 	}
-	_, _ = l.catalog.Exec(`
-		UPDATE items
-		SET status = ?, processed_hash = ?, error_code = '', error_detail = '', updated_at = ?
-		WHERE id = ? AND content_hash = ?`,
-		StatusReady, item.contentHash, time.Now().Unix(), item.id, item.contentHash)
+	ocrEngine := ""
+	ocrVersion := ""
+	ocrSignature := ""
+	if item.kind == KindImage {
+		ocrEngine = parsed.OCREngine
+		ocrVersion = parsed.OCRVersion
+		ocrSignature = parsed.OCRSignature
+	}
+	if refresh {
+		_, _ = l.catalog.Exec(`
+			UPDATE items
+			SET processed_hash = ?, ocr_engine = ?, ocr_engine_version = ?, ocr_signature = ?,
+				refresh_status = '', refresh_error_code = '', refresh_error_detail = '',
+				error_code = '', error_detail = '', updated_at = ?
+			WHERE id = ? AND content_hash = ? AND status = ? AND refresh_status = ?`,
+			item.contentHash, ocrEngine, ocrVersion, ocrSignature, time.Now().Unix(),
+			item.id, item.contentHash, StatusReady, StatusProcessing)
+	} else {
+		_, _ = l.catalog.Exec(`
+			UPDATE items
+			SET status = ?, processed_hash = ?, ocr_engine = ?, ocr_engine_version = ?,
+				ocr_signature = ?, refresh_status = '', refresh_error_code = '',
+				refresh_error_detail = '', error_code = '', error_detail = '', updated_at = ?
+			WHERE id = ? AND content_hash = ?`,
+			StatusReady, item.contentHash, ocrEngine, ocrVersion, ocrSignature,
+			time.Now().Unix(), item.id, item.contentHash)
+	}
 }
 
 func (l *Library) copyDerived(item workItem) bool {
+	var sourceID, engine, version, signature string
+	var err error
+	if item.kind == KindImage {
+		preferred := ocr.PreferredEngine(l.ocrOptions())
+		err = l.catalog.QueryRow(`
+			SELECT id, ocr_engine, ocr_engine_version, ocr_signature
+			FROM items
+			WHERE content_hash = ? AND kind = ? AND status = ? AND missing = 0
+				AND ocr_signature = ? AND id != ?
+			LIMIT 1`, item.contentHash, item.kind, StatusReady, preferred.Signature, item.id).
+			Scan(&sourceID, &engine, &version, &signature)
+	} else {
+		err = l.catalog.QueryRow(`
+			SELECT id, ocr_engine, ocr_engine_version, ocr_signature
+			FROM items
+			WHERE content_hash = ? AND kind = ? AND status = ? AND missing = 0 AND id != ?
+			LIMIT 1`, item.contentHash, item.kind, StatusReady, item.id).
+			Scan(&sourceID, &engine, &version, &signature)
+	}
+	if err != nil {
+		return false
+	}
 	row := l.derived.QueryRow(`
 		SELECT kind, title, sender, recipients, body, ocr_text, attachments, mail_date
-		FROM documents WHERE content_hash = ? LIMIT 1`, item.contentHash)
+		FROM documents WHERE item_id = ?`, sourceID)
 	var document Document
 	var mailDate int64
 	if err := row.Scan(&document.Kind, &document.Title, &document.Sender, &document.Recipients,
@@ -188,9 +273,11 @@ func (l *Library) copyDerived(item workItem) bool {
 	}
 	result, err := l.catalog.Exec(`
 		UPDATE items
-		SET status = ?, processed_hash = ?, error_code = '', error_detail = '', updated_at = ?
+		SET status = ?, processed_hash = ?, ocr_engine = ?, ocr_engine_version = ?,
+			ocr_signature = ?, error_code = '', error_detail = '', updated_at = ?
 		WHERE id = ? AND content_hash = ?`,
-		StatusReady, item.contentHash, time.Now().Unix(), item.id, item.contentHash)
+		StatusReady, item.contentHash, engine, version, signature,
+		time.Now().Unix(), item.id, item.contentHash)
 	if err != nil {
 		return false
 	}
@@ -234,11 +321,20 @@ func (l *Library) storeDocument(document Document) error {
 	return transaction.Commit()
 }
 
-func (l *Library) markFailed(id, hash, code, detail string) {
+func (l *Library) markFailed(item workItem, refresh bool, code, detail string) {
+	if refresh {
+		_, _ = l.catalog.Exec(`
+			UPDATE items
+			SET refresh_status = ?, refresh_error_code = ?, refresh_error_detail = ?, updated_at = ?
+			WHERE id = ? AND content_hash = ? AND status = ? AND refresh_status = ?`,
+			StatusFailed, code, detail, time.Now().Unix(),
+			item.id, item.contentHash, StatusReady, StatusProcessing)
+		return
+	}
 	_, _ = l.catalog.Exec(`
 		UPDATE items SET status = ?, error_code = ?, error_detail = ?, updated_at = ?
 		WHERE id = ? AND content_hash = ? AND status = ?`,
-		StatusFailed, code, detail, time.Now().Unix(), id, hash, StatusProcessing)
+		StatusFailed, code, detail, time.Now().Unix(), item.id, item.contentHash, StatusProcessing)
 }
 
 func (l *Library) Retry(id string) error {

@@ -87,6 +87,11 @@ type App struct {
 	locationNodeQuery string
 	deleteTag         bool
 	deleteTagName     string
+	settingsModal     bool
+	settingsMode      string
+	ocrInfo           library.OCRInfo
+	reidentifyModal   bool
+	reidentifyImpact  library.OCRReidentifyImpact
 	toastTitle        string
 	toastDescription  string
 	toastAction       string
@@ -115,6 +120,7 @@ func New(backend *library.Manager) *App {
 		if info, err := os.Stat(filepath.Join(candidate, ".casebook", "library.json")); err == nil && !info.IsDir() {
 			if backend.Open(candidate) == nil {
 				app.reload()
+				app.refreshOCRInfo()
 			}
 		}
 	}
@@ -213,6 +219,12 @@ func (a *App) View(c *ui.Context) {
 		if a.locationModal && a.selected != nil {
 			a.locationDialog(c, p)
 		}
+		if a.settingsModal {
+			a.settingsDialog(c, p)
+		}
+		if a.reidentifyModal {
+			a.reidentifyDialog(c, p)
+		}
 		a.flushToast(c)
 	})
 }
@@ -250,6 +262,10 @@ func (a *App) titleBar(c *ui.Context, p palette) {
 					ui.Box(c).Size(6, 6).Radius(3).Background(p.success)
 					ui.Text(c, "离线 · 本机索引").FontSize(11).TextColor(p.muted)
 				})
+				settings := quietButton(c, "设置", p)
+				if settings.Clicked() {
+					a.openSettings()
+				}
 				close := quietButton(c, "切换资料库", p)
 				if close.Clicked() {
 					a.backend.Close()
@@ -435,6 +451,7 @@ func (a *App) openLibrary(root string, initialize bool) {
 	a.initModal = false
 	a.resetFilters()
 	a.reload()
+	a.refreshOCRInfo()
 	a.notify("资料库已打开，正在后台处理新文件", feedback.ToastSuccess)
 }
 
@@ -470,6 +487,11 @@ func (a *App) resetLibraryState() {
 	a.locationNodeQuery = ""
 	a.deleteTag = false
 	a.deleteTagName = ""
+	a.settingsModal = false
+	a.settingsMode = ""
+	a.ocrInfo = library.OCRInfo{}
+	a.reidentifyModal = false
+	a.reidentifyImpact = library.OCRReidentifyImpact{}
 }
 
 func (a *App) resetFilters() {
@@ -602,6 +624,17 @@ func (a *App) reloadQueue() {
 	seen := map[string]bool{}
 	for _, status := range []string{library.StatusFailed, library.StatusProcessing, library.StatusQueued} {
 		result, err := a.backend.Search(library.SearchFilter{Status: status, Limit: 300})
+		if err == nil {
+			for _, item := range result.Items {
+				if !seen[item.ID] {
+					items = append(items, item)
+					seen[item.ID] = true
+				}
+			}
+		}
+	}
+	for _, refreshStatus := range []string{library.StatusFailed, library.StatusProcessing, library.StatusQueued} {
+		result, err := a.backend.Search(library.SearchFilter{RefreshStatus: refreshStatus, Limit: 300})
 		if err == nil {
 			for _, item := range result.Items {
 				if !seen[item.ID] {

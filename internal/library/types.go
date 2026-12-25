@@ -31,6 +31,12 @@ type Item struct {
 	ErrorDetail   string            `json:"error_detail,omitempty"`
 	ContentHash   string            `json:"content_hash,omitempty"`
 	ProcessedHash string            `json:"processed_hash,omitempty"`
+	OCREngine     string            `json:"ocr_engine,omitempty"`
+	OCRVersion    string            `json:"ocr_engine_version,omitempty"`
+	OCRSignature  string            `json:"ocr_signature,omitempty"`
+	RefreshStatus string            `json:"refresh_status,omitempty"`
+	RefreshError  string            `json:"refresh_error,omitempty"`
+	RefreshDetail string            `json:"refresh_error_detail,omitempty"`
 	Size          int64             `json:"size"`
 	ModTime       time.Time         `json:"mod_time"`
 	Missing       bool              `json:"missing"`
@@ -54,15 +60,16 @@ type VirtualLocation struct {
 }
 
 type SearchFilter struct {
-	Query       string
-	Tags        []string
-	NodeID      int64
-	Kind        string
-	Status      string
-	Missing     *bool
-	Unorganized bool
-	Limit       int
-	Offset      int
+	Query         string
+	Tags          []string
+	NodeID        int64
+	Kind          string
+	Status        string
+	RefreshStatus string
+	Missing       *bool
+	Unorganized   bool
+	Limit         int
+	Offset        int
 }
 
 type SearchResult struct {
@@ -71,15 +78,16 @@ type SearchResult struct {
 }
 
 type Stats struct {
-	Total       int `json:"total"`
-	Ready       int `json:"ready"`
-	Unorganized int `json:"unorganized"`
-	Queued      int `json:"queued"`
-	Processing  int `json:"processing"`
-	Failed      int `json:"failed"`
-	Missing     int `json:"missing"`
-	MSG         int `json:"msg"`
-	Image       int `json:"image"`
+	Total         int `json:"total"`
+	Ready         int `json:"ready"`
+	Unorganized   int `json:"unorganized"`
+	Queued        int `json:"queued"`
+	Processing    int `json:"processing"`
+	Failed        int `json:"failed"`
+	RefreshFailed int `json:"refresh_failed"`
+	Missing       int `json:"missing"`
+	MSG           int `json:"msg"`
+	Image         int `json:"image"`
 }
 
 type Tag struct {

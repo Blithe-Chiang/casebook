@@ -86,7 +86,8 @@ func (l *Library) Scan() error {
 			if _, updateErr := l.catalog.Exec(`
 				UPDATE items
 				SET size = ?, mtime_ns = ?, content_hash = ?, status = ?, error_code = '',
-					error_detail = '', missing = 0, updated_at = ?
+					error_detail = '', refresh_status = '', refresh_error_code = '',
+					refresh_error_detail = '', missing = 0, updated_at = ?
 				WHERE id = ?`,
 				file.size, file.mtimeNs, hash, status, now.Unix(), item.id); updateErr == nil {
 				changed = true
@@ -97,7 +98,11 @@ func (l *Library) Scan() error {
 			continue
 		}
 		if !item.missing {
-			if _, updateErr := l.catalog.Exec(`UPDATE items SET missing = 1, updated_at = ? WHERE id = ?`, now.Unix(), item.id); updateErr == nil {
+			if _, updateErr := l.catalog.Exec(`
+				UPDATE items
+				SET missing = 1, refresh_status = '', refresh_error_code = '',
+					refresh_error_detail = '', updated_at = ?
+				WHERE id = ?`, now.Unix(), item.id); updateErr == nil {
 				changed = true
 			}
 		}

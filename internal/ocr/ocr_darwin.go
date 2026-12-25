@@ -21,6 +21,33 @@ var (
 	selectorMu    sync.Mutex
 )
 
+func systemEngine() EngineInfo {
+	return EngineInfo{
+		ID:        EngineAppleVision,
+		Name:      "macOS 系统文字识别",
+		Version:   "Vision",
+		Signature: engineSignature(EngineAppleVision, "vision-system"),
+		Available: true,
+		Detail:    "使用系统 Vision framework，离线识别中文和英文。",
+	}
+}
+
+func detectEngines(Options) ([]EngineInfo, bool, string) {
+	return []EngineInfo{systemEngine()}, false, "微信 OCR 仅在 Windows x64 上可用"
+}
+
+func recognizeWithOptions(path string, _ Options) (Result, error) {
+	text, err := recognize(path)
+	if err != nil {
+		return Result{}, err
+	}
+	return resultForText(text, systemEngine()), nil
+}
+
+func RunWeChatCommand() int {
+	return 2
+}
+
 func selector(name string) objc.SEL {
 	selectorMu.Lock()
 	defer selectorMu.Unlock()

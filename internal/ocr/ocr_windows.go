@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -54,7 +55,78 @@ $lines = foreach ($line in $result.Lines) {
 [Console]::Out.Write(($lines -join [Environment]::NewLine))
 `
 
-func recognize(path string) (string, error) {
+func systemEngine() EngineInfo {
+	return EngineInfo{
+		ID:        EngineWindowsOCR,
+		Name:      "Windows 自带 OCR",
+		Version:   "Windows.Media.Ocr",
+		Signature: engineSignature(EngineWindowsOCR, "windows-system"),
+		Available: true,
+		Detail:    "使用 Windows 已安装的 OCR 语言包，优先识别简体中文和英文。",
+	}
+}
+
+func detectEngines(options Options) ([]EngineInfo, bool, string) {
+	system := systemEngine()
+	wechat := EngineInfo{
+		ID:     EngineWeChatOCR,
+		Name:   "微信 OCR",
+		Detail: "需要本机已安装微信 3.x 或 Weixin 4.x",
+	}
+	bridgeAvailable, bridgeDetail := inspectWeChatBridge(options.BridgePath)
+	wechat.Detail = bridgeDetail + "；" + wechat.Detail
+	if bridgeAvailable {
+		install, err := discoverWeChat(currentWeChatEnvironment())
+		if err != nil {
+			wechat.Detail = bridgeDetail + "；" + err.Error()
+		} else {
+			wechat = wechatEngine(install)
+		}
+	}
+	return []EngineInfo{system, wechat}, bridgeAvailable, bridgeDetail
+}
+
+func recognizeWithOptions(path string, options Options) (Result, error) {
+	system := systemEngine()
+	if options.Mode == ModeSystem {
+		text, err := recognizeSystem(path)
+		if err != nil {
+			return Result{}, err
+		}
+		return resultForText(text, system), nil
+	}
+
+	var fallbackReason string
+	bridgeAvailable, bridgeDetail := inspectWeChatBridge(options.BridgePath)
+	if !bridgeAvailable {
+		fallbackReason = bridgeDetail
+	} else {
+		install, err := discoverWeChat(currentWeChatEnvironment())
+		if err != nil {
+			fallbackReason = err.Error()
+		} else {
+			result, recognizeErr := recognizeWeChat(path, install, options.BridgePath)
+			if recognizeErr == nil {
+				return result, nil
+			}
+			fallbackReason = recognizeErr.Error()
+		}
+	}
+
+	text, systemErr := recognizeSystem(path)
+	if systemErr != nil {
+		if fallbackReason != "" {
+			return Result{}, fmt.Errorf("微信 OCR 不可用（%s），Windows 自带 OCR 也未能处理该图片", fallbackReason)
+		}
+		return Result{}, systemErr
+	}
+	result := resultForText(text, system)
+	result.FallbackFrom = EngineWeChatOCR
+	result.FallbackReason = fallbackReason
+	return result, nil
+}
+
+func recognizeSystem(path string) (string, error) {
 	encoded := encodePowerShell(windowsScript)
 	command := exec.Command("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded)
 	command.Env = append(os.Environ(), "CASEBOOK_OCR_INPUT="+path)

@@ -21,7 +21,7 @@ func Run(jobPath string) int {
 	case "msg":
 		result = processMSG(job.Input)
 	case "image":
-		result = processImage(job.Input)
+		result = processImage(job.Input, job.OCR)
 	default:
 		result = Result{OK: false, ErrorCode: "unsupported", ErrorDetail: "不支持的处理类型"}
 	}

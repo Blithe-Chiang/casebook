@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"casebook/internal/config"
 	"github.com/fsnotify/fsnotify"
 	_ "modernc.org/sqlite"
 )
@@ -40,6 +41,8 @@ type Library struct {
 	kick      chan struct{}
 	rescan    chan struct{}
 	paused    atomic.Bool
+	ocrMu     sync.RWMutex
+	ocrMode   string
 	watcher   *fsnotify.Watcher
 	onChange  func()
 }
@@ -49,6 +52,14 @@ func Init(root, executable, version string) (*Library, error) {
 }
 
 func initWithChange(root, executable, version string, onChange func()) (*Library, error) {
+	return initWithOCRMode(root, executable, version, config.OCRModeSystem, onChange)
+}
+
+func InitWithOCRMode(root, executable, version, mode string) (*Library, error) {
+	return initWithOCRMode(root, executable, version, mode, nil)
+}
+
+func initWithOCRMode(root, executable, version, mode string, onChange func()) (*Library, error) {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -78,7 +89,7 @@ func initWithChange(root, executable, version string, onChange func()) (*Library
 		_ = os.RemoveAll(hidden)
 		return nil, err
 	}
-	return openResolved(absolute, executable, version, onChange)
+	return openResolved(absolute, executable, version, mode, onChange)
 }
 
 func Open(root, executable, version string) (*Library, error) {
@@ -86,14 +97,26 @@ func Open(root, executable, version string) (*Library, error) {
 }
 
 func openWithChange(root, executable, version string, onChange func()) (*Library, error) {
+	return openWithOCRMode(root, executable, version, config.OCRModeSystem, onChange)
+}
+
+func OpenWithOCRMode(root, executable, version, mode string) (*Library, error) {
+	return openWithOCRMode(root, executable, version, mode, nil)
+}
+
+func openWithOCRMode(root, executable, version, mode string, onChange func()) (*Library, error) {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	return openResolved(absolute, executable, version, onChange)
+	return openResolved(absolute, executable, version, mode, onChange)
 }
 
-func openResolved(root, executable, version string, onChange func()) (*Library, error) {
+func openResolved(root, executable, version, mode string, onChange func()) (*Library, error) {
+	normalizedMode, err := config.NormalizeOCRMode(mode)
+	if err != nil {
+		return nil, err
+	}
 	hidden := filepath.Join(root, hiddenDirName)
 	manifest, err := readManifest(filepath.Join(hidden, "library.json"))
 	if err != nil {
@@ -131,6 +154,11 @@ func openResolved(root, executable, version string, onChange func()) (*Library, 
 		cleanup()
 		return nil, err
 	}
+	if err := migrateCatalog(catalog); err != nil {
+		catalog.Close()
+		cleanup()
+		return nil, err
+	}
 	derivedPath := filepath.Join(hidden, "derived", "search.db")
 	_, statErr := os.Stat(derivedPath)
 	derivedFresh := os.IsNotExist(statErr)
@@ -155,6 +183,7 @@ func openResolved(root, executable, version string, onChange func()) (*Library, 
 		cancel:     cancel,
 		kick:       make(chan struct{}, 1),
 		rescan:     make(chan struct{}, 1),
+		ocrMode:    normalizedMode,
 		onChange:   onChange,
 	}
 	watcher, err := fsnotify.NewWatcher()
@@ -167,6 +196,13 @@ func openResolved(root, executable, version string, onChange func()) (*Library, 
 	_ = os.MkdirAll(filepath.Join(hidden, "tmp", "jobs"), 0o700)
 
 	if _, err := catalog.Exec(`UPDATE items SET status = ? WHERE status = ?`, StatusQueued, StatusProcessing); err != nil {
+		library.closeResources()
+		return nil, err
+	}
+	if _, err := catalog.Exec(`
+		UPDATE items SET refresh_status = ?
+		WHERE status = ? AND refresh_status = ?`,
+		StatusQueued, StatusReady, StatusProcessing); err != nil {
 		library.closeResources()
 		return nil, err
 	}

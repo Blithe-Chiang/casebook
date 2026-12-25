@@ -12,12 +12,16 @@ import (
 	"casebook/internal/config"
 	"casebook/internal/gui"
 	"casebook/internal/library"
+	"casebook/internal/ocr"
 	"casebook/internal/worker"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == ocr.WeChatCommandName {
+		os.Exit(ocr.RunWeChatCommand())
+	}
 	if len(os.Args) >= 3 && os.Args[1] == worker.CommandName {
 		os.Exit(worker.Run(os.Args[2]))
 	}

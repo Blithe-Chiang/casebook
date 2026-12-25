@@ -15,7 +15,7 @@ const (
 	maxImageArea  = 120_000_000
 )
 
-func processImage(path string) Result {
+func processImage(path string, options ocr.Options) Result {
 	info, err := os.Stat(path)
 	if err != nil {
 		return Result{OK: false, ErrorCode: "file-missing", ErrorDetail: "无法读取原文件"}
@@ -39,13 +39,20 @@ func processImage(path string) Result {
 		return Result{OK: false, ErrorCode: "image-too-large", ErrorDetail: "图片像素总量超过安全上限"}
 	}
 
-	text, err := ocr.Recognize(path)
+	recognized, err := ocr.RecognizeWithOptions(path, options)
 	if err != nil {
-		return Result{OK: false, ErrorCode: "ocr-failed", ErrorDetail: "系统 OCR 未能处理该图片"}
+		detail := err.Error()
+		if detail == "" {
+			detail = "OCR 未能处理该图片"
+		}
+		return Result{OK: false, ErrorCode: "ocr-failed", ErrorDetail: detail}
 	}
 	return Result{
-		OK:      true,
-		Title:   filepathBase(path),
-		OCRText: limitText(cleanText(text), maxExtractedRunes),
+		OK:           true,
+		Title:        filepathBase(path),
+		OCRText:      limitText(cleanText(recognized.Text), maxExtractedRunes),
+		OCREngine:    recognized.Engine,
+		OCRVersion:   recognized.EngineVersion,
+		OCRSignature: recognized.Signature,
 	}
 }

@@ -45,7 +45,7 @@ func (a *App) queueView(c *ui.Context, p palette) {
 			verticalRule(c, p)
 			queueSummary(c, p, "等待处理", a.stats.Queued, p.warning)
 			verticalRule(c, p)
-			queueSummary(c, p, "需要处理", a.stats.Failed+a.stats.Missing, p.danger)
+			queueSummary(c, p, "需要处理", a.stats.Failed+a.stats.RefreshFailed+a.stats.Missing, p.danger)
 		})
 		horizontalRule(c, p)
 		if len(a.queueItems) == 0 {
@@ -107,6 +107,8 @@ func (a *App) queueTable(c *ui.Context, p palette) {
 				detail := item.RelPath
 				if item.ErrorDetail != "" {
 					detail = item.ErrorDetail
+				} else if item.RefreshDetail != "" {
+					detail = item.RefreshDetail
 				}
 				ui.Text(c, detail).FontSize(11).TextColor(p.faint).SingleLine().Tooltip(detail)
 			})
@@ -118,6 +120,11 @@ func (a *App) queueTable(c *ui.Context, p palette) {
 					retry := quietButton(c, "重试", p)
 					if retry.Clicked() {
 						a.actionError(a.backend.Retry(item.ID))
+					}
+				} else if item.RefreshStatus == library.StatusFailed {
+					retry := quietButton(c, "重试", p)
+					if retry.Clicked() {
+						a.actionError(a.backend.ReidentifyImage(item.ID))
 					}
 				}
 				view := quietButton(c, "查看", p)
