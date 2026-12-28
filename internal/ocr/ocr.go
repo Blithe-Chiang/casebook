@@ -23,7 +23,7 @@ func Detect(options Options) Detection {
 		mode = ModeSystem
 	}
 	options.Mode = mode
-	engines, bridgeAvailable, bridgeDetail := detectEngines(options)
+	engines, bridgeAvailable, bridgeDetail, wechat := detectEngines(options)
 	preferred := engines[0]
 	if mode != ModeSystem {
 		for _, engine := range engines {
@@ -40,6 +40,7 @@ func Detect(options Options) Detection {
 		BridgeAvailable: bridgeAvailable,
 		BridgeDetail:    bridgeDetail,
 		BridgePath:      options.BridgePath,
+		WeChat:          wechat,
 	}
 }
 
@@ -48,5 +49,9 @@ func SystemEngine() EngineInfo {
 }
 
 func PreferredEngine(options Options) EngineInfo {
+	mode, err := NormalizeMode(options.Mode)
+	if err == nil && mode == ModeSystem {
+		return SystemEngine()
+	}
 	return Detect(options).Preferred
 }

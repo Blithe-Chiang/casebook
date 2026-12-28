@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -21,7 +22,8 @@ const (
 )
 
 type OCR struct {
-	Mode string `json:"mode"`
+	Mode       string `json:"mode"`
+	WeChatPath string `json:"wechat_path,omitempty"`
 }
 
 func NormalizeOCRMode(mode string) (string, error) {
@@ -88,6 +90,22 @@ func (s *Store) SaveOCR(mode string) error {
 	}
 	value := s.loadLocked()
 	value.OCR.Mode = normalized
+	return s.saveLocked(value)
+}
+
+func (s *Store) SaveOCRSettings(mode, wechatPath string) error {
+	normalized, err := NormalizeOCRMode(mode)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.path == "" {
+		return errors.New("无法确定应用配置目录")
+	}
+	value := s.loadLocked()
+	value.OCR.Mode = normalized
+	value.OCR.WeChatPath = strings.TrimSpace(wechatPath)
 	return s.saveLocked(value)
 }
 

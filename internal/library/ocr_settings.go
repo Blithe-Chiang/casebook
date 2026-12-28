@@ -3,6 +3,7 @@ package library
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"casebook/internal/config"
@@ -30,6 +31,7 @@ type OCRInfo struct {
 	PreferredEngineName string
 	BridgeAvailable     bool
 	BridgeDetail        string
+	WeChat              ocr.WeChatStatus
 	Engines             []OCREngineStatus
 	Choices             []OCRChoice
 	ReidentifyCount     int
@@ -43,18 +45,40 @@ type OCRReidentifyImpact struct {
 }
 
 func (l *Library) SetOCRMode(mode string) error {
+	l.ocrMu.RLock()
+	wechatPath := l.ocrWeChat
+	l.ocrMu.RUnlock()
+	return l.SetOCRSettings(mode, wechatPath)
+}
+
+func (l *Library) SetOCRSettings(mode, wechatPath string) error {
 	normalized, err := config.NormalizeOCRMode(mode)
 	if err != nil {
 		return err
 	}
 	l.ocrMu.Lock()
 	l.ocrMode = normalized
+	l.ocrWeChat = strings.TrimSpace(wechatPath)
 	l.ocrMu.Unlock()
 	return nil
 }
 
 func (l *Library) OCRInfo() (OCRInfo, error) {
+	return l.ocrInfoFor(l.ocrOptions())
+}
+
+func (l *Library) PreviewOCRInfo(mode, wechatPath string) (OCRInfo, error) {
+	normalized, err := config.NormalizeOCRMode(mode)
+	if err != nil {
+		return OCRInfo{}, err
+	}
 	options := l.ocrOptions()
+	options.Mode = normalized
+	options.WeChatPath = wechatPath
+	return l.ocrInfoFor(options)
+}
+
+func (l *Library) ocrInfoFor(options ocr.Options) (OCRInfo, error) {
 	detection := ocr.Detect(options)
 	info := OCRInfo{
 		Mode:                detection.Mode,
@@ -62,6 +86,7 @@ func (l *Library) OCRInfo() (OCRInfo, error) {
 		PreferredEngineName: detection.Preferred.Name,
 		BridgeAvailable:     detection.BridgeAvailable,
 		BridgeDetail:        detection.BridgeDetail,
+		WeChat:              detection.WeChat,
 		Engines:             make([]OCREngineStatus, 0, len(detection.Engines)),
 	}
 	wechatAvailable := false
@@ -155,12 +180,13 @@ func wechatChoiceDescription(status EngineInfoView, fallback string) string {
 func (l *Library) ocrOptions() ocr.Options {
 	l.ocrMu.RLock()
 	mode := l.ocrMode
+	wechatPath := l.ocrWeChat
 	l.ocrMu.RUnlock()
 	bridgePath := ""
 	if l.executable != "" {
 		bridgePath = filepath.Join(filepath.Dir(l.executable), "wcocr.dll")
 	}
-	return ocr.Options{Mode: mode, BridgePath: bridgePath}
+	return ocr.Options{Mode: mode, BridgePath: bridgePath, WeChatPath: wechatPath}
 }
 
 func (l *Library) differentOCREngines(preferred string) (int, []string, error) {

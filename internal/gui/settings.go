@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
+	"casebook/internal/config"
 	"casebook/internal/library"
 )
 
@@ -34,12 +36,18 @@ func (a *App) openSettings() {
 		return
 	}
 	a.settingsMode = a.ocrInfo.Mode
+	a.settingsWeChat = a.ocrInfo.WeChat.ConfiguredPath
+	a.settingsPreview = a.ocrInfo
 	a.settingsModal = true
 }
 
 func (a *App) settingsDialog(c *ui.Context, p palette) {
 	ui.Modal(c, &a.settingsModal, func() {
-		ui.Column(c).Width(660).MaxWidthPercent(100).Gap(12).Padding(4).Children(func() {
+		info := a.settingsPreview
+		if len(info.Choices) == 0 {
+			info = a.ocrInfo
+		}
+		ui.Column(c).Width(680).MaxWidthPercent(100).Gap(10).Padding(4).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(9).Children(func() {
 				ui.Icon(c, lucide.Settings()).FontSize(19).TextColor(p.accent)
 				ui.Text(c, "设置").FontSize(20).FontWeight(700).TextColor(p.text).Grow(1).Basis(0)
@@ -49,98 +57,102 @@ func (a *App) settingsDialog(c *ui.Context, p palette) {
 				}
 			})
 
-			sectionLabel(c, "OCR 引擎", p)
-			ui.Text(c, "影响之后处理的图片。切换引擎不会自动覆盖已有 OCR 文本，可在应用后选择立即重新识别。").
-				FontSize(12).TextColor(p.muted)
+			ui.Scroll(c).AlignSelf(ui.Stretch).MaxHeight(560).MinHeight(0).Shrink(1).Children(func() {
+				ui.Column(c).AlignSelf(ui.Stretch).Gap(12).Padding(0, 4, 0, 0).Children(func() {
+					sectionLabel(c, "OCR 引擎", p)
+					ui.Text(c, "影响之后处理的图片。切换引擎不会自动覆盖已有 OCR 文本，可在应用后选择立即重新识别。").
+						FontSize(12).TextColor(p.muted)
 
-			for _, choice := range a.ocrInfo.Choices {
-				value := choice
-				selected := a.settingsMode == value.Mode
-				foreground := conditionalColor(selected, p.accent, p.text)
-				if !value.Available {
-					foreground = p.faint
-				}
-				option := ui.ButtonBase(c).Label(value.Title).AlignSelf(ui.Stretch).
-					Height(62).Padding(9, 12).Radius(4).
-					Background(conditionalColor(selected, p.selected, p.panel)).
-					Border(1, conditionalColor(selected, p.accent, p.border)).
-					Cursor(ui.CursorPointer)
-				option.Disabled(!value.Available)
-				if !value.Available {
-					option.Tooltip("当前不可用")
-				}
-				option.Children(func() {
-					ui.Row(c).Grow(1).Basis(0).AlignItems(ui.Center).Gap(10).Children(func() {
-						selectionMark(c, selected, p)
-						ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-							ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-								ui.Text(c, value.Title).FontSize(13).FontWeight(600).TextColor(foreground)
-								if !value.Available {
-									ui.Text(c, "不可用").FontSize(10).FontWeight(600).TextColor(p.faint).
-										PaddingX(5).PaddingY(1).Radius(3).Background(p.chrome)
-								}
-							})
-							ui.Text(c, value.Description).FontSize(11).TextColor(p.faint)
-						})
-					})
-				})
-				if option.Clicked() && value.Available {
-					a.settingsMode = value.Mode
-				}
-			}
-
-			if len(a.ocrInfo.Choices) > 1 {
-				ui.Box(c).AlignSelf(ui.Stretch).Padding(10, 12).Radius(4).
-					Background(p.chrome).Border(1, p.divider).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						icon := lucide.CircleCheck()
-						color := p.success
-						if !a.ocrInfo.BridgeAvailable {
-							icon = lucide.CircleAlert()
-							color = p.warning
+					for _, choice := range info.Choices {
+						value := choice
+						selected := a.settingsMode == value.Mode
+						foreground := conditionalColor(selected, p.accent, p.text)
+						if !value.Available {
+							foreground = p.faint
 						}
-						ui.Icon(c, icon).FontSize(15).TextColor(color)
-						ui.Column(c).Grow(1).Basis(0).Gap(1).Children(func() {
-							ui.Text(c, "桥接组件").FontSize(11).FontWeight(600).TextColor(p.text)
-							ui.Text(c, a.ocrInfo.BridgeDetail).FontSize(11).TextColor(p.muted)
+						option := ui.ButtonBase(c).Label(value.Title).AlignSelf(ui.Stretch).
+							Height(62).Padding(9, 12).Radius(4).
+							Background(conditionalColor(selected, p.selected, p.panel)).
+							Border(1, conditionalColor(selected, p.accent, p.border)).
+							Cursor(ui.CursorPointer)
+						option.Disabled(!value.Available)
+						if !value.Available {
+							option.Tooltip("当前不可用")
+						}
+						option.Children(func() {
+							ui.Row(c).Grow(1).Basis(0).AlignItems(ui.Center).Gap(10).Children(func() {
+								selectionMark(c, selected, p)
+								ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+									ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
+										ui.Text(c, value.Title).FontSize(13).FontWeight(600).TextColor(foreground)
+										if !value.Available {
+											ui.Text(c, "不可用").FontSize(10).FontWeight(600).TextColor(p.faint).
+												PaddingX(5).PaddingY(1).Radius(3).Background(p.chrome)
+										}
+									})
+									ui.Text(c, value.Description).FontSize(11).TextColor(p.faint)
+								})
+							})
 						})
-					})
+						if option.Clicked() && value.Available {
+							a.settingsMode = value.Mode
+						}
+					}
+
+					if info.WeChat.Supported {
+						a.wechatLocationSection(c, p, info)
+					}
+
+					if len(info.Choices) > 1 {
+						ui.Box(c).AlignSelf(ui.Stretch).Padding(10, 12).Radius(4).
+							Background(p.chrome).Border(1, p.divider).Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+								icon := lucide.CircleCheck()
+								color := p.success
+								if !info.BridgeAvailable {
+									icon = lucide.CircleAlert()
+									color = p.warning
+								}
+								ui.Icon(c, icon).FontSize(15).TextColor(color)
+								ui.Column(c).Grow(1).Basis(0).Gap(1).Children(func() {
+									ui.Text(c, "桥接组件").FontSize(11).FontWeight(600).TextColor(p.text)
+									ui.Text(c, info.BridgeDetail).FontSize(11).TextColor(p.muted)
+								})
+							})
+						})
+					}
+
+					if info.ReidentifyCount > 0 {
+						ui.Box(c).AlignSelf(ui.Stretch).Height(1).Background(p.divider)
+						sectionLabel(c, "已有图片", p)
+						from := strings.Join(info.DifferentEngines, "、")
+						if from == "" {
+							from = "其他 OCR 引擎"
+						}
+						ui.Text(c, fmt.Sprintf(
+							"%d 张图片当前由 %s 识别；当前首选引擎是 %s。",
+							info.ReidentifyCount, from, info.PreferredEngineName,
+						)).FontSize(12).TextColor(p.text)
+						ui.Text(c, "切换设置不会自动重跑；需要时可手动把已有图片交给当前首选引擎重新识别。").
+							FontSize(11).TextColor(p.faint)
+						differentDraft := a.settingsChanged()
+						reidentify := secondaryButton(c, "重新识别这些图片", p)
+						reidentify.AlignSelf(ui.Start)
+						reidentify.Disabled(differentDraft)
+						if differentDraft {
+							reidentify.Tooltip("请先应用当前 OCR 设置")
+						}
+						if reidentify.Clicked() {
+							a.applyOCRSettings(false)
+						}
+					}
+
 				})
-			}
-
-			if a.ocrInfo.ReidentifyCount > 0 {
-				ui.Box(c).AlignSelf(ui.Stretch).Height(1).Background(p.divider)
-				sectionLabel(c, "已有图片", p)
-				from := strings.Join(a.ocrInfo.DifferentEngines, "、")
-				if from == "" {
-					from = "其他 OCR 引擎"
-				}
-				ui.Text(c, fmt.Sprintf(
-					"%d 张图片当前由 %s 识别；当前首选引擎是 %s。",
-					a.ocrInfo.ReidentifyCount, from, a.ocrInfo.PreferredEngineName,
-				)).FontSize(12).TextColor(p.text)
-				ui.Text(c, "切换设置不会自动重跑；需要时可手动把已有图片交给当前首选引擎重新识别。").
-					FontSize(11).TextColor(p.faint)
-				differentDraft := a.settingsMode != a.ocrInfo.Mode
-				reidentify := secondaryButton(c, "重新识别这些图片", p)
-				reidentify.AlignSelf(ui.Start)
-				reidentify.Disabled(differentDraft)
-				if differentDraft {
-					reidentify.Tooltip("请先应用当前 OCR 设置")
-				}
-				if reidentify.Clicked() {
-					a.applyOCRSettings(false)
-				}
-			}
-
+			})
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 				redetect := quietButton(c, "重新检测", p)
 				if redetect.Clicked() {
-					if err := a.loadOCRInfo(); err != nil {
-						a.notify("重新检测失败："+err.Error(), feedback.ToastError)
-					} else {
-						a.settingsMode = a.ocrInfo.Mode
-					}
+					a.refreshSettingsPreview(true)
 				}
 				ui.Box(c).Grow(1).Basis(0)
 				cancel := secondaryButton(c, "取消", p)
@@ -148,7 +160,12 @@ func (a *App) settingsDialog(c *ui.Context, p palette) {
 					a.settingsModal = false
 				}
 				apply := primaryButton(c, "应用", p)
-				apply.Disabled(a.settingsMode == a.ocrInfo.Mode)
+				canApply := a.settingsChanged() &&
+					(a.settingsMode == config.OCRModeSystem || info.WeChat.Available)
+				apply.Disabled(!canApply)
+				if !canApply && a.settingsChanged() {
+					apply.Tooltip("当前微信位置不可用，请先修正位置或改用 Windows 自带 OCR")
+				}
 				if apply.Clicked() {
 					a.applyOCRSettings(true)
 				}
@@ -160,7 +177,8 @@ func (a *App) settingsDialog(c *ui.Context, p palette) {
 func (a *App) applyOCRSettings(promptForExisting bool) {
 	previousMode := a.ocrInfo.Mode
 	nextMode := a.settingsMode
-	if err := a.backend.SetOCRSettings(nextMode); err != nil {
+	nextWeChat := strings.TrimSpace(a.settingsWeChat)
+	if err := a.backend.SetOCRSettings(nextMode, nextWeChat); err != nil {
 		a.notify("无法保存 OCR 设置："+err.Error(), feedback.ToastError)
 		return
 	}
@@ -170,6 +188,8 @@ func (a *App) applyOCRSettings(promptForExisting bool) {
 		return
 	}
 	a.settingsMode = a.ocrInfo.Mode
+	a.settingsWeChat = a.ocrInfo.WeChat.ConfiguredPath
+	a.settingsPreview = a.ocrInfo
 	a.settingsModal = false
 	if promptForExisting && previousMode != nextMode && a.ocrInfo.ReidentifyCount > 0 {
 		a.reidentifyImpact = library.OCRReidentifyImpact{
@@ -184,7 +204,159 @@ func (a *App) applyOCRSettings(promptForExisting bool) {
 		a.startReidentify()
 		return
 	}
-	a.notify("OCR 引擎设置已保存", feedback.ToastSuccess)
+	a.notify("OCR 设置已保存", feedback.ToastSuccess)
+}
+
+func (a *App) settingsChanged() bool {
+	return a.settingsMode != a.ocrInfo.Mode ||
+		strings.TrimSpace(a.settingsWeChat) != strings.TrimSpace(a.ocrInfo.WeChat.ConfiguredPath)
+}
+
+func (a *App) refreshSettingsPreview(reportError bool) {
+	info, err := a.backend.PreviewOCRSettings(a.settingsMode, a.settingsWeChat)
+	if err != nil {
+		if reportError {
+			a.notify("重新检测失败："+err.Error(), feedback.ToastError)
+		}
+		return
+	}
+	a.settingsPreview = info
+}
+
+func (a *App) setSettingsWeChatPath(path string) {
+	a.settingsWeChat = strings.TrimSpace(path)
+	a.refreshSettingsPreview(true)
+}
+
+func (a *App) chooseWeChatSource(directory bool) {
+	options := mygo.OpenDialogOptions{
+		Parent: a.win,
+		Title:  "选择微信快捷方式、程序或安装目录",
+	}
+	if directory {
+		options.Title = "选择微信安装目录"
+		options.ButtonLabel = "选择目录"
+		options.Directory = true
+	} else {
+		options.ButtonLabel = "选择"
+		options.Filters = []mygo.FileFilter{{
+			Name:       "微信快捷方式或程序",
+			Extensions: []string{"lnk", "exe"},
+		}}
+	}
+	paths, err := mygo.Dialog.Open(options)
+	if err != nil {
+		a.notify("无法打开选择窗口："+err.Error(), feedback.ToastError)
+		return
+	}
+	if len(paths) > 0 {
+		a.setSettingsWeChatPath(paths[0])
+	}
+}
+
+func (a *App) wechatLocationSection(c *ui.Context, p palette, info library.OCRInfo) {
+	status := info.WeChat
+	sectionLabel(c, "微信位置", p)
+	ui.Text(c, "微信 OCR 需要本机已安装的微信。自动检测失败时，可直接拖入桌面或开始菜单里的微信快捷方式。").
+		FontSize(11).TextColor(p.muted)
+
+	statusBackground := p.warning.Mix(p.panel, 0.9)
+	statusBorder := p.warning
+	statusIcon := lucide.CircleAlert()
+	statusColor := p.warning
+	statusTitle := "未自动检测到微信 OCR"
+	if status.Manual {
+		statusTitle = "指定的微信位置暂不可用"
+	}
+	if status.Available {
+		statusBackground = p.success.Mix(p.panel, 0.9)
+		statusBorder = p.success
+		statusIcon = lucide.CircleCheck()
+		statusColor = p.success
+		statusTitle = "已检测到微信 OCR"
+	}
+	ui.Box(c).AlignSelf(ui.Stretch).Padding(10, 12).Radius(4).
+		Background(statusBackground).Border(1, statusBorder).Children(func() {
+		ui.Row(c).AlignItems(ui.Start).Gap(9).Children(func() {
+			ui.Icon(c, statusIcon).FontSize(16).TextColor(statusColor).Margin(1, 0, 0, 0)
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(3).Children(func() {
+				ui.Text(c, statusTitle).FontSize(12).FontWeight(650).TextColor(p.text)
+				if status.Available {
+					ui.Text(c, status.Version).FontSize(11).TextColor(p.text)
+					ui.Text(c, status.RuntimeDir).FontSize(11).TextColor(p.muted).SingleLine().
+						Tooltip(status.RuntimeDir)
+					source := status.Source
+					if source != "" {
+						ui.Text(c, "来源："+source).FontSize(10).TextColor(p.faint)
+					}
+				} else {
+					detail := status.Detail
+					if detail == "" {
+						detail = "请拖入微信快捷方式，或手动选择 Weixin.exe、WeChat.exe 和安装目录。"
+					}
+					ui.Text(c, detail).FontSize(11).TextColor(p.muted)
+				}
+				if status.ConfiguredPath != "" {
+					ui.Text(c, "当前指定："+status.ConfiguredPath).FontSize(10).TextColor(p.faint).
+						SingleLine().Tooltip(status.ConfiguredPath)
+				}
+			})
+		})
+	})
+
+	drop := ui.ButtonBase(c).Label("微信位置拖放区").AlignSelf(ui.Stretch).MinHeight(70).
+		Padding(10, 12).Radius(4).Cursor(ui.CursorPointer)
+	dragOver := drop.FileDragOver()
+	dropped := drop.DroppedFiles()
+	dropBackground := p.chrome
+	dropBorder := p.border
+	if dragOver {
+		dropBackground = p.accentSoft
+		dropBorder = p.accent
+	}
+	drop.Background(dropBackground).Border(1, dropBorder)
+	drop.Children(func() {
+		ui.Row(c).Grow(1).Basis(0).AlignItems(ui.Center).Gap(10).Children(func() {
+			iconBackground := conditionalColor(dragOver, p.accent, p.panel)
+			iconColor := conditionalColor(dragOver, p.onAccent, p.accent)
+			ui.Box(c).Size(32, 32).Shrink(0).Radius(4).Background(iconBackground).Center().Children(func() {
+				ui.Icon(c, lucide.Upload()).FontSize(16).TextColor(iconColor)
+			})
+			ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
+				dropTitle := "拖入微信快捷方式、Weixin.exe 或安装目录"
+				dropHint := "支持 .lnk 快捷方式；也可以点击这里选择文件"
+				if dragOver {
+					dropTitle = "松开即可识别微信位置"
+					dropHint = "快捷方式只读取目标路径，不会运行它"
+				}
+				ui.Text(c, dropTitle).FontSize(12).FontWeight(600).TextColor(p.text)
+				ui.Text(c, dropHint).FontSize(11).TextColor(p.muted)
+			})
+		})
+	})
+	if len(dropped) > 0 {
+		a.setSettingsWeChatPath(dropped[0])
+	}
+	if drop.Clicked() {
+		a.chooseWeChatSource(false)
+	}
+
+	ui.Row(c).AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
+		chooseFile := secondaryButton(c, "选择快捷方式或程序…", p)
+		if chooseFile.Clicked() {
+			a.chooseWeChatSource(false)
+		}
+		chooseDirectory := secondaryButton(c, "选择安装目录…", p)
+		if chooseDirectory.Clicked() {
+			a.chooseWeChatSource(true)
+		}
+		if strings.TrimSpace(a.settingsWeChat) != "" {
+			resetAutomatic := quietButton(c, "恢复自动检测", p)
+			if resetAutomatic.Clicked() {
+				a.setSettingsWeChatPath("")
+			}
+		}
+	})
 }
 
 func (a *App) reidentifyDialog(c *ui.Context, p palette) {

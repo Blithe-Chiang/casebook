@@ -89,6 +89,8 @@ type App struct {
 	deleteTagName     string
 	settingsModal     bool
 	settingsMode      string
+	settingsWeChat    string
+	settingsPreview   library.OCRInfo
 	ocrInfo           library.OCRInfo
 	reidentifyModal   bool
 	reidentifyImpact  library.OCRReidentifyImpact
@@ -489,6 +491,8 @@ func (a *App) resetLibraryState() {
 	a.deleteTagName = ""
 	a.settingsModal = false
 	a.settingsMode = ""
+	a.settingsWeChat = ""
+	a.settingsPreview = library.OCRInfo{}
 	a.ocrInfo = library.OCRInfo{}
 	a.reidentifyModal = false
 	a.reidentifyImpact = library.OCRReidentifyImpact{}

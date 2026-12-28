@@ -66,7 +66,7 @@ func systemEngine() EngineInfo {
 	}
 }
 
-func detectEngines(options Options) ([]EngineInfo, bool, string) {
+func detectEngines(options Options) ([]EngineInfo, bool, string, WeChatStatus) {
 	system := systemEngine()
 	wechat := EngineInfo{
 		ID:     EngineWeChatOCR,
@@ -75,15 +75,39 @@ func detectEngines(options Options) ([]EngineInfo, bool, string) {
 	}
 	bridgeAvailable, bridgeDetail := inspectWeChatBridge(options.BridgePath)
 	wechat.Detail = bridgeDetail + "；" + wechat.Detail
+	status := WeChatStatus{
+		Supported:      true,
+		Manual:         strings.TrimSpace(options.WeChatPath) != "",
+		ConfiguredPath: strings.TrimSpace(options.WeChatPath),
+		Detail:         bridgeDetail,
+	}
 	if bridgeAvailable {
-		install, err := discoverWeChat(currentWeChatEnvironment())
+		environment := baseWeChatEnvironment()
+		var install wechatInstall
+		var err error
+		if status.Manual {
+			install, err = discoverWeChatAt(environment, options.WeChatPath)
+		} else {
+			environment = currentWeChatEnvironment()
+			install, err = discoverWeChat(environment)
+		}
 		if err != nil {
-			wechat.Detail = bridgeDetail + "；" + err.Error()
+			if status.Manual {
+				status.Detail = "指定位置不可用：" + err.Error()
+			} else {
+				status.Detail = err.Error() + "；可拖入微信快捷方式或手动选择位置"
+			}
+			wechat.Detail = bridgeDetail + "；" + status.Detail
 		} else {
 			wechat = wechatEngine(install)
+			status.Available = true
+			status.Version = install.displayVersion()
+			status.RuntimeDir = install.RuntimeDir
+			status.Source = install.Source
+			status.Detail = "已检测到 " + install.displayVersion()
 		}
 	}
-	return []EngineInfo{system, wechat}, bridgeAvailable, bridgeDetail
+	return []EngineInfo{system, wechat}, bridgeAvailable, bridgeDetail, status
 }
 
 func recognizeWithOptions(path string, options Options) (Result, error) {
@@ -101,7 +125,15 @@ func recognizeWithOptions(path string, options Options) (Result, error) {
 	if !bridgeAvailable {
 		fallbackReason = bridgeDetail
 	} else {
-		install, err := discoverWeChat(currentWeChatEnvironment())
+		environment := baseWeChatEnvironment()
+		var install wechatInstall
+		var err error
+		if strings.TrimSpace(options.WeChatPath) != "" {
+			install, err = discoverWeChatAt(environment, options.WeChatPath)
+		} else {
+			environment = currentWeChatEnvironment()
+			install, err = discoverWeChat(environment)
+		}
 		if err != nil {
 			fallbackReason = err.Error()
 		} else {

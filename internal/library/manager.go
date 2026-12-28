@@ -27,8 +27,10 @@ func (m *Manager) Init(root string) error {
 	if m.library != nil {
 		return errors.New("请先关闭当前资料库")
 	}
-	mode := m.config.Load().OCR.Mode
-	opened, err := initWithOCRMode(root, m.executable, m.version, mode, m.emitChange)
+	ocrSettings := m.config.Load().OCR
+	opened, err := initWithOCRSettings(
+		root, m.executable, m.version, ocrSettings.Mode, ocrSettings.WeChatPath, m.emitChange,
+	)
 	if err != nil {
 		return err
 	}
@@ -43,8 +45,10 @@ func (m *Manager) Open(root string) error {
 	if m.library != nil {
 		return errors.New("请先关闭当前资料库")
 	}
-	mode := m.config.Load().OCR.Mode
-	opened, err := openWithOCRMode(root, m.executable, m.version, mode, m.emitChange)
+	ocrSettings := m.config.Load().OCR
+	opened, err := openWithOCRSettings(
+		root, m.executable, m.version, ocrSettings.Mode, ocrSettings.WeChatPath, m.emitChange,
+	)
 	if err != nil {
 		return err
 	}
@@ -248,19 +252,27 @@ func (m *Manager) OCRInfo() (OCRInfo, error) {
 	return library.OCRInfo()
 }
 
-func (m *Manager) SetOCRSettings(mode string) error {
+func (m *Manager) PreviewOCRSettings(mode, wechatPath string) (OCRInfo, error) {
+	library, err := m.current()
+	if err != nil {
+		return OCRInfo{}, err
+	}
+	return library.PreviewOCRInfo(mode, wechatPath)
+}
+
+func (m *Manager) SetOCRSettings(mode, wechatPath string) error {
 	normalized, err := config.NormalizeOCRMode(mode)
 	if err != nil {
 		return err
 	}
-	if err := m.config.SaveOCR(normalized); err != nil {
+	if err := m.config.SaveOCRSettings(normalized, wechatPath); err != nil {
 		return err
 	}
 	m.mu.RLock()
 	library := m.library
 	m.mu.RUnlock()
 	if library != nil {
-		return library.SetOCRMode(normalized)
+		return library.SetOCRSettings(normalized, wechatPath)
 	}
 	return nil
 }

@@ -83,6 +83,74 @@ func TestDiscoverWeChatRequiresPluginAndRuntime(t *testing.T) {
 	}
 }
 
+func TestDiscoverWeChatAtResolvesShortcutToCustomInstall(t *testing.T) {
+	root := t.TempDir()
+	appData := filepath.Join(root, "appdata")
+	customInstall := filepath.Join(root, "custom-apps", "weixin")
+	writeWeChatFixture(t, appData,
+		"Tencent", "xwechat", "XPlugin", "plugins", "WeChatOcr", "8031", "extracted", "wxocr.dll")
+	writeWeChatFixture(t, customInstall, "4.2.1.8", "mmmojo_64.dll")
+	writeWeChatFixture(t, customInstall, "4.2.1.8", "Weixin.exe")
+	shortcut := filepath.Join(root, "Weixin.lnk")
+	if err := os.WriteFile(shortcut, []byte("shortcut"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved := filepath.Join(customInstall, "4.2.1.8", "Weixin.exe")
+	install, err := discoverWeChatAt(wechatEnvironment{
+		AppData: appData,
+		ShortcutResolver: func(path string) (string, error) {
+			if path != shortcut {
+				t.Fatalf("resolver path = %q, want %q", path, shortcut)
+			}
+			return resolved, nil
+		},
+	}, shortcut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if install.Family != wechatFamilyWeixin4 {
+		t.Fatalf("family = %q, want Weixin 4.x", install.Family)
+	}
+	if install.RuntimeDir != filepath.Dir(resolved) {
+		t.Fatalf("runtime dir = %q, want %q", install.RuntimeDir, filepath.Dir(resolved))
+	}
+	if install.RuntimeVersion != "4.2.1.8" {
+		t.Fatalf("runtime version = %q, want 4.2.1.8", install.RuntimeVersion)
+	}
+	if install.Source != "手动指定（快捷方式）" {
+		t.Fatalf("source = %q", install.Source)
+	}
+}
+
+func TestDiscoverWeChatAtFindsInstallDirectoryWithoutFamilyInPath(t *testing.T) {
+	root := t.TempDir()
+	appData := filepath.Join(root, "appdata")
+	customInstall := filepath.Join(root, "custom-apps", "messenger")
+	writeWeChatFixture(t, appData,
+		"Tencent", "xwechat", "XPlugin", "plugins", "WeChatOcr", "8032", "extracted", "wxocr.dll")
+	writeWeChatFixture(t, customInstall, "4.2.2.1", "mmmojo_64.dll")
+	writeWeChatFixture(t, customInstall, "4.2.2.1", "Weixin.exe")
+
+	install, err := discoverWeChatAt(wechatEnvironment{AppData: appData}, customInstall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if install.Family != wechatFamilyWeixin4 || install.RuntimeVersion != "4.2.2.1" {
+		t.Fatalf("install = %+v", install)
+	}
+}
+
+func TestDiscoverWeChatAtRejectsUnrelatedExecutable(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "notepad.exe")
+	if err := os.WriteFile(executable, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := discoverWeChatAt(wechatEnvironment{}, executable); err == nil {
+		t.Fatal("unrelated executable was accepted as a WeChat location")
+	}
+}
+
 func TestCompareVersion(t *testing.T) {
 	cases := []struct {
 		left, right string

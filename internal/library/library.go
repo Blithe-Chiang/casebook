@@ -43,6 +43,7 @@ type Library struct {
 	paused    atomic.Bool
 	ocrMu     sync.RWMutex
 	ocrMode   string
+	ocrWeChat string
 	watcher   *fsnotify.Watcher
 	onChange  func()
 }
@@ -60,6 +61,10 @@ func InitWithOCRMode(root, executable, version, mode string) (*Library, error) {
 }
 
 func initWithOCRMode(root, executable, version, mode string, onChange func()) (*Library, error) {
+	return initWithOCRSettings(root, executable, version, mode, "", onChange)
+}
+
+func initWithOCRSettings(root, executable, version, mode, wechatPath string, onChange func()) (*Library, error) {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -89,7 +94,7 @@ func initWithOCRMode(root, executable, version, mode string, onChange func()) (*
 		_ = os.RemoveAll(hidden)
 		return nil, err
 	}
-	return openResolved(absolute, executable, version, mode, onChange)
+	return openResolved(absolute, executable, version, mode, wechatPath, onChange)
 }
 
 func Open(root, executable, version string) (*Library, error) {
@@ -105,14 +110,18 @@ func OpenWithOCRMode(root, executable, version, mode string) (*Library, error) {
 }
 
 func openWithOCRMode(root, executable, version, mode string, onChange func()) (*Library, error) {
+	return openWithOCRSettings(root, executable, version, mode, "", onChange)
+}
+
+func openWithOCRSettings(root, executable, version, mode, wechatPath string, onChange func()) (*Library, error) {
 	absolute, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	return openResolved(absolute, executable, version, mode, onChange)
+	return openResolved(absolute, executable, version, mode, wechatPath, onChange)
 }
 
-func openResolved(root, executable, version, mode string, onChange func()) (*Library, error) {
+func openResolved(root, executable, version, mode, wechatPath string, onChange func()) (*Library, error) {
 	normalizedMode, err := config.NormalizeOCRMode(mode)
 	if err != nil {
 		return nil, err
@@ -184,6 +193,7 @@ func openResolved(root, executable, version, mode string, onChange func()) (*Lib
 		kick:       make(chan struct{}, 1),
 		rescan:     make(chan struct{}, 1),
 		ocrMode:    normalizedMode,
+		ocrWeChat:  strings.TrimSpace(wechatPath),
 		onChange:   onChange,
 	}
 	watcher, err := fsnotify.NewWatcher()

@@ -80,34 +80,106 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 		})
 		horizontalRule(c, p)
 
+		ui.Column(c).Shrink(0).AlignSelf(ui.Stretch).Padding(16, 16, 12, 16).Gap(10).Children(func() {
+			ui.Text(c, item.Title).FontSize(18).FontWeight(650).TextColor(p.text)
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				kindIcon := lucide.Mail()
+				if item.Kind == library.KindImage {
+					kindIcon = lucide.Image()
+				}
+				ui.Icon(c, kindIcon).FontSize(14).TextColor(p.faint)
+				ui.Text(c, detailMeta(*item)).FontSize(11).TextColor(p.faint)
+			})
+			if item.Kind == library.KindImage && item.OCREngine != "" {
+				detailInfoRow(c, p, "OCR 引擎", ocrSourceLabel(*item))
+			}
+		})
+		horizontalRule(c, p)
+
+		ui.Scroll(c).AlignSelf(ui.Stretch).Shrink(0).MaxHeight(260).Children(func() {
+			ui.Column(c).AlignSelf(ui.Stretch).Padding(10, 16, 10, 16).Gap(8).Children(func() {
+				sectionLabel(c, "整理信息", p)
+				ui.Row(c).AlignItems(ui.Start).Gap(8).Children(func() {
+					ui.Text(c, "人工标签").FontSize(11).FontWeight(600).TextColor(p.muted).
+						Width(78).Shrink(0)
+					ui.Row(c).Grow(1).Basis(0).Gap(5).Wrap().Children(func() {
+						if len(item.Tags) == 0 {
+							ui.Text(c, "暂无标签").FontSize(12).TextColor(p.faint)
+						}
+						for _, tag := range item.Tags {
+							value := tag
+							chip := ui.ButtonBase(c).Label(value).Height(26).PaddingX(8).Radius(3).
+								Background(p.accentSoft).Cursor(ui.CursorPointer).Children(func() {
+								ui.Text(c, "# "+value+"  ×").FontSize(11).TextColor(p.accent)
+							})
+							if chip.Clicked() {
+								a.actionError(a.backend.RemoveTag([]string{item.ID}, value))
+							}
+						}
+					})
+				})
+				ui.Row(c).Gap(6).Children(func() {
+					input := textInput(c, &a.detailTagInput, "添加标签，逗号分隔", p, 32)
+					input.Grow(1).Basis(0)
+					addTag := secondaryButton(c, "添加", p)
+					if addTag.Clicked() || input.Submitted() {
+						err := a.backend.AddTags([]string{item.ID}, splitTagInput(a.detailTagInput))
+						if err == nil {
+							a.detailTagInput = ""
+						}
+						a.actionError(err)
+					}
+				})
+
+				detailDivider(c, p)
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Text(c, fmt.Sprintf("虚拟位置（%d）", len(item.Locations))).FontSize(11).
+						FontWeight(600).TextColor(p.muted).Width(78).Shrink(0)
+					if len(item.Locations) == 0 {
+						ui.Text(c, "尚未放入虚拟目录").FontSize(12).TextColor(p.faint).
+							Grow(1).Basis(0)
+					} else {
+						ui.Box(c).Grow(1).Basis(0)
+					}
+					add := secondaryButton(c, "添加…", p)
+					add.Tooltip("添加虚拟位置")
+					if add.Clicked() {
+						a.locationNodeQuery = ""
+						a.locationModal = true
+					}
+				})
+				for _, location := range item.Locations {
+					value := location
+					ui.Row(c).AlignItems(ui.Center).Gap(7).Padding(0, 0, 0, 86).Children(func() {
+						ui.Icon(c, lucide.Folder()).FontSize(14).TextColor(p.muted)
+						ui.Text(c, value.Path).FontSize(12).TextColor(p.text).SingleLine().
+							Grow(1).Basis(0).MinWidth(0).Tooltip(value.Path)
+						remove := quietButton(c, "移除", p)
+						remove.Tooltip("仅从此虚拟位置移除")
+						if remove.Clicked() {
+							if err := a.backend.RemoveFromNode([]string{item.ID}, value.NodeID); err != nil {
+								a.actionError(err)
+								return
+							}
+							a.reload()
+						}
+					})
+				}
+
+				detailDivider(c, p)
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Text(c, "资料库内路径").FontSize(11).FontWeight(600).TextColor(p.muted).
+						Width(78).Shrink(0)
+					ui.Text(c, filepath.FromSlash(item.RelPath)).FontSize(11).TextColor(p.faint).
+						SingleLine().Grow(1).Basis(0).MinWidth(0).
+						Tooltip(filepath.FromSlash(item.RelPath))
+				})
+			})
+		})
+		horizontalRule(c, p)
+
 		ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).Children(func() {
 			ui.Column(c).AlignSelf(ui.Stretch).Padding(16, 16, 20, 16).Gap(12).Children(func() {
-				ui.Text(c, item.Title).FontSize(18).FontWeight(650).TextColor(p.text)
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					kindIcon := lucide.Mail()
-					if item.Kind == library.KindImage {
-						kindIcon = lucide.Image()
-					}
-					ui.Icon(c, kindIcon).FontSize(14).TextColor(p.faint)
-					ui.Text(c, detailMeta(*item)).FontSize(11).TextColor(p.faint)
-				})
-				if item.Kind == library.KindImage && item.OCREngine != "" {
-					detailInfoRow(c, p, "OCR 引擎", ocrSourceLabel(*item))
-				}
-
-				if item.Kind == library.KindImage && a.preview != nil && a.previewID == item.ID {
-					ui.Box(c).AlignSelf(ui.Stretch).Height(220).Padding(8).Radius(3).
-						Background(p.bg).Border(1, p.divider).Children(func() {
-						ui.Image(c, a.preview).Fill().Fit(ui.Contain)
-					})
-				} else if item.Kind == library.KindImage {
-					ui.Box(c).AlignSelf(ui.Stretch).Height(130).Radius(3).Background(p.bg).
-						Border(1, p.divider).Center().Children(func() {
-						ui.Text(c, conditionalText(item.Missing, "原文件已缺失", "正在读取图片预览…")).
-							FontSize(12).TextColor(p.faint)
-					})
-				}
-
 				if item.ErrorDetail != "" {
 					ui.Box(c).AlignSelf(ui.Stretch).Padding(10, 12).Radius(3).
 						Background(p.danger.Mix(p.panel, 0.86)).Children(func() {
@@ -137,6 +209,19 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 					})
 				}
 
+				if item.Kind == library.KindImage && a.preview != nil && a.previewID == item.ID {
+					ui.Box(c).AlignSelf(ui.Stretch).Height(220).Padding(8).Radius(3).
+						Background(p.bg).Border(1, p.divider).Children(func() {
+						ui.Image(c, a.preview).Fill().Fit(ui.Contain)
+					})
+				} else if item.Kind == library.KindImage {
+					ui.Box(c).AlignSelf(ui.Stretch).Height(130).Radius(3).Background(p.bg).
+						Border(1, p.divider).Center().Children(func() {
+						ui.Text(c, conditionalText(item.Missing, "原文件已缺失", "正在读取图片预览…")).
+							FontSize(12).TextColor(p.faint)
+					})
+				}
+
 				if item.Body != "" || item.OCRText != "" || item.Attachments != "" {
 					detailDivider(c, p)
 					if item.Body != "" {
@@ -149,70 +234,6 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 						detailTextSection(c, p, "附件文件名", item.Attachments)
 					}
 				}
-
-				detailDivider(c, p)
-				sectionLabel(c, "人工标签", p)
-				ui.Row(c).Gap(5).Wrap().Children(func() {
-					if len(item.Tags) == 0 {
-						ui.Text(c, "暂无标签").FontSize(12).TextColor(p.faint)
-					}
-					for _, tag := range item.Tags {
-						value := tag
-						chip := ui.ButtonBase(c).Label(value).Height(26).PaddingX(8).Radius(3).
-							Background(p.accentSoft).Cursor(ui.CursorPointer).Children(func() {
-							ui.Text(c, "# "+value+"  ×").FontSize(11).TextColor(p.accent)
-						})
-						if chip.Clicked() {
-							a.actionError(a.backend.RemoveTag([]string{item.ID}, value))
-						}
-					}
-				})
-				ui.Row(c).Gap(6).Children(func() {
-					input := textInput(c, &a.detailTagInput, "添加标签，逗号分隔", p, 32)
-					input.Grow(1).Basis(0)
-					addTag := secondaryButton(c, "添加", p)
-					if addTag.Clicked() || input.Submitted() {
-						err := a.backend.AddTags([]string{item.ID}, splitTagInput(a.detailTagInput))
-						if err == nil {
-							a.detailTagInput = ""
-						}
-						a.actionError(err)
-					}
-				})
-
-				detailDivider(c, p)
-				sectionLabel(c, fmt.Sprintf("虚拟位置（%d）", len(item.Locations)), p)
-				if len(item.Locations) == 0 {
-					ui.Text(c, "尚未放入虚拟目录").FontSize(12).TextColor(p.faint)
-				}
-				for _, location := range item.Locations {
-					value := location
-					ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-						ui.Icon(c, lucide.Folder()).FontSize(14).TextColor(p.muted)
-						ui.Text(c, value.Path).FontSize(12).TextColor(p.text).SingleLine().
-							Grow(1).Basis(0).MinWidth(0).Tooltip(value.Path)
-						remove := quietButton(c, "移除", p)
-						remove.Tooltip("仅从此虚拟位置移除")
-						if remove.Clicked() {
-							if err := a.backend.RemoveFromNode([]string{item.ID}, value.NodeID); err != nil {
-								a.actionError(err)
-								return
-							}
-							a.reload()
-						}
-					})
-				}
-				add := secondaryButton(c, "添加虚拟位置…", p)
-				add.AlignSelf(ui.Start)
-				if add.Clicked() {
-					a.locationNodeQuery = ""
-					a.locationModal = true
-				}
-
-				detailDivider(c, p)
-				ui.Text(c, "资料库内路径").FontSize(11).FontWeight(600).TextColor(p.muted)
-				ui.Text(c, filepath.FromSlash(item.RelPath)).FontSize(11).TextColor(p.faint).SingleLine().
-					Tooltip(filepath.FromSlash(item.RelPath))
 			})
 		})
 	})

@@ -29,6 +29,7 @@ const (
 type Options struct {
 	Mode       string `json:"mode,omitempty"`
 	BridgePath string `json:"bridge_path,omitempty"`
+	WeChatPath string `json:"wechat_path,omitempty"`
 }
 
 type Result struct {
@@ -56,6 +57,18 @@ type Detection struct {
 	BridgeAvailable bool         `json:"bridge_available"`
 	BridgeDetail    string       `json:"bridge_detail,omitempty"`
 	BridgePath      string       `json:"bridge_path,omitempty"`
+	WeChat          WeChatStatus `json:"wechat"`
+}
+
+type WeChatStatus struct {
+	Supported      bool   `json:"supported"`
+	Available      bool   `json:"available"`
+	Manual         bool   `json:"manual,omitempty"`
+	ConfiguredPath string `json:"configured_path,omitempty"`
+	Version        string `json:"version,omitempty"`
+	RuntimeDir     string `json:"runtime_dir,omitempty"`
+	Source         string `json:"source,omitempty"`
+	Detail         string `json:"detail,omitempty"`
 }
 
 func NormalizeMode(mode string) (string, error) {

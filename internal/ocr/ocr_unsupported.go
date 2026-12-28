@@ -15,8 +15,12 @@ func systemEngine() EngineInfo {
 	}
 }
 
-func detectEngines(Options) ([]EngineInfo, bool, string) {
-	return []EngineInfo{systemEngine()}, false, "微信 OCR 仅在 Windows x64 上可用"
+func detectEngines(options Options) ([]EngineInfo, bool, string, WeChatStatus) {
+	return []EngineInfo{systemEngine()}, false, "微信 OCR 仅在 Windows x64 上可用", WeChatStatus{
+		ConfiguredPath: options.WeChatPath,
+		Manual:         options.WeChatPath != "",
+		Detail:         "微信 OCR 仅在 Windows x64 上可用",
+	}
 }
 
 func recognizeWithOptions(string, Options) (Result, error) {

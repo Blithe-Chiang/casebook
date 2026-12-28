@@ -20,56 +20,376 @@ import (
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 const wechatRecognitionTimeout = 45 * time.Second
 
-func currentWeChatEnvironment() wechatEnvironment {
-	environment := wechatEnvironment{
-		AppData:         os.Getenv("APPDATA"),
-		ProgramFiles:    os.Getenv("ProgramFiles"),
-		ProgramFilesX86: os.Getenv("ProgramFiles(x86)"),
-		LocalAppData:    os.Getenv("LOCALAPPDATA"),
+var (
+	wechatEnvironmentMu    sync.Mutex
+	wechatEnvironmentAt    time.Time
+	wechatEnvironmentCache wechatEnvironment
+)
+
+func baseWeChatEnvironment() wechatEnvironment {
+	return wechatEnvironment{
+		AppData:          os.Getenv("APPDATA"),
+		ProgramData:      os.Getenv("ProgramData"),
+		ProgramFiles:     os.Getenv("ProgramFiles"),
+		ProgramFilesX86:  os.Getenv("ProgramFiles(x86)"),
+		LocalAppData:     os.Getenv("LOCALAPPDATA"),
+		ShortcutResolver: resolveWindowsShortcut,
 	}
-	for _, entry := range []struct {
-		keyPath string
-		family  string
-	}{
-		{keyPath: `Software\Tencent\Weixin`, family: wechatFamilyWeixin4},
-		{keyPath: `Software\Tencent\WeChat`, family: wechatFamilyWeChat3},
-	} {
-		for _, path := range registryInstallPaths(entry.keyPath) {
-			environment.ExtraRuntimeRoots = append(environment.ExtraRuntimeRoots, wechatRuntimeRoot{
-				family: entry.family,
-				path:   path,
-			})
+}
+
+func currentWeChatEnvironment() wechatEnvironment {
+	wechatEnvironmentMu.Lock()
+	if time.Since(wechatEnvironmentAt) < 5*time.Second {
+		cached := cloneWeChatEnvironment(wechatEnvironmentCache)
+		wechatEnvironmentMu.Unlock()
+		return cached
+	}
+	wechatEnvironmentMu.Unlock()
+
+	environment := baseWeChatEnvironment()
+	for _, path := range wechatProcessPaths() {
+		addAutomaticWeChatLocation(&environment, path, "正在运行的微信进程")
+	}
+	for _, path := range registryAppPathCandidates() {
+		addAutomaticWeChatLocation(&environment, path, "Windows App Paths")
+	}
+	for _, path := range registryUninstallCandidates() {
+		addAutomaticWeChatLocation(&environment, path, "微信卸载信息")
+	}
+	for _, path := range registryProtocolCandidates() {
+		addAutomaticWeChatLocation(&environment, path, "微信协议启动命令")
+	}
+	for _, path := range registryTencentCandidates() {
+		addAutomaticWeChatLocation(&environment, path, "腾讯微信注册表信息")
+	}
+	if len(environment.ExtraRuntimeRoots) == 0 {
+		for _, path := range startMenuWeChatShortcuts(environment) {
+			addAutomaticWeChatLocation(&environment, path, "开始菜单快捷方式")
 		}
 	}
+	wechatEnvironmentMu.Lock()
+	wechatEnvironmentAt = time.Now()
+	wechatEnvironmentCache = cloneWeChatEnvironment(environment)
+	wechatEnvironmentMu.Unlock()
 	return environment
 }
 
-func registryInstallPaths(keyPath string) []string {
+func cloneWeChatEnvironment(value wechatEnvironment) wechatEnvironment {
+	value.ExtraRuntimeRoots = append([]wechatRuntimeRoot(nil), value.ExtraRuntimeRoots...)
+	return value
+}
+
+func addAutomaticWeChatLocation(environment *wechatEnvironment, rawPath, source string) {
+	location, err := resolveWeChatLocation(rawPath, environment.ShortcutResolver)
+	if err != nil {
+		return
+	}
+	families := []string{location.Family}
+	if location.Family == "" {
+		families = []string{wechatFamilyWeixin4, wechatFamilyWeChat3}
+	}
+	for _, family := range families {
+		environment.ExtraRuntimeRoots = append(environment.ExtraRuntimeRoots, wechatRuntimeRoot{
+			family: family,
+			path:   location.Root,
+			source: source,
+		})
+	}
+}
+
+func registryViews() []uint32 {
+	return []uint32{
+		uint32(registry.QUERY_VALUE|registry.ENUMERATE_SUB_KEYS) | registry.WOW64_64KEY,
+		uint32(registry.QUERY_VALUE|registry.ENUMERATE_SUB_KEYS) | registry.WOW64_32KEY,
+	}
+}
+
+func registryStringValue(key registry.Key, name string) string {
+	value, valueType, err := key.GetStringValue(name)
+	if err != nil {
+		return ""
+	}
+	if valueType == registry.EXPAND_SZ {
+		if expanded, err := registry.ExpandString(value); err == nil {
+			return expanded
+		}
+	}
+	return value
+}
+
+func registryCandidates(keyPath string) []string {
 	var result []string
 	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
-		key, err := registry.OpenKey(root, keyPath, registry.QUERY_VALUE)
+		for _, access := range registryViews() {
+			key, err := registry.OpenKey(root, keyPath, access)
+			if err != nil {
+				continue
+			}
+			collectRegistryStrings(key, 0, &result)
+			_ = key.Close()
+		}
+	}
+	return uniquePaths(result)
+}
+
+func collectRegistryStrings(key registry.Key, depth int, result *[]string) {
+	names, _ := key.ReadValueNames(-1)
+	for _, name := range names {
+		if value := registryStringValue(key, name); strings.TrimSpace(value) != "" {
+			*result = append(*result, value)
+		}
+	}
+	if depth >= 2 {
+		return
+	}
+	subkeys, _ := key.ReadSubKeyNames(-1)
+	for _, name := range subkeys {
+		child, err := registry.OpenKey(key, name, uint32(registry.QUERY_VALUE|registry.ENUMERATE_SUB_KEYS))
 		if err != nil {
 			continue
 		}
-		names, _ := key.ReadValueNames(-1)
-		for _, name := range names {
-			value, _, err := key.GetStringValue(name)
-			if err != nil || strings.TrimSpace(value) == "" {
-				continue
-			}
-			clean := filepath.Clean(value)
-			if info, err := os.Stat(clean); err == nil && info.IsDir() {
-				result = append(result, clean)
-			}
-		}
-		_ = key.Close()
+		collectRegistryStrings(child, depth+1, result)
+		_ = child.Close()
+	}
+}
+
+func registryTencentCandidates() []string {
+	var result []string
+	for _, keyPath := range []string{`Software\Tencent\Weixin`, `Software\Tencent\WeChat`} {
+		result = append(result, registryCandidates(keyPath)...)
 	}
 	return uniquePaths(result)
+}
+
+func registryAppPathCandidates() []string {
+	var result []string
+	for _, executable := range []string{"Weixin.exe", "WeChat.exe"} {
+		for _, keyPath := range []string{
+			`Software\Microsoft\Windows\CurrentVersion\App Paths\` + executable,
+		} {
+			for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
+				for _, access := range registryViews() {
+					key, err := registry.OpenKey(root, keyPath, access)
+					if err != nil {
+						continue
+					}
+					result = append(result, registryStringValue(key, ""), registryStringValue(key, "Path"))
+					_ = key.Close()
+				}
+			}
+		}
+	}
+	return uniquePaths(result)
+}
+
+func registryUninstallCandidates() []string {
+	var result []string
+	const uninstallPath = `Software\Microsoft\Windows\CurrentVersion\Uninstall`
+	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
+		for _, access := range registryViews() {
+			key, err := registry.OpenKey(root, uninstallPath, access)
+			if err != nil {
+				continue
+			}
+			names, _ := key.ReadSubKeyNames(-1)
+			for _, name := range names {
+				child, err := registry.OpenKey(key, name, access)
+				if err != nil {
+					continue
+				}
+				displayName := strings.ToLower(registryStringValue(child, "DisplayName"))
+				if strings.Contains(displayName, "weixin") ||
+					strings.Contains(displayName, "wechat") ||
+					strings.Contains(displayName, "微信") {
+					result = append(
+						result,
+						registryStringValue(child, "InstallLocation"),
+						registryDisplayIconPath(registryStringValue(child, "DisplayIcon")),
+					)
+				}
+				_ = child.Close()
+			}
+			_ = key.Close()
+		}
+	}
+	return uniquePaths(result)
+}
+
+func registryDisplayIconPath(value string) string {
+	value = cleanInputPath(value)
+	if comma := strings.LastIndex(value, ","); comma > 0 {
+		suffix := strings.TrimSpace(value[comma+1:])
+		suffix = strings.TrimPrefix(suffix, "-")
+		if suffix != "" && strings.IndexFunc(suffix, func(value rune) bool {
+			return value < '0' || value > '9'
+		}) < 0 {
+			value = strings.TrimSpace(value[:comma])
+		}
+	}
+	return cleanInputPath(value)
+}
+
+func registryProtocolCandidates() []string {
+	var result []string
+	for _, protocol := range []string{"weixin", "wechat"} {
+		keyPath := `Software\Classes\` + protocol + `\shell\open\command`
+		for _, root := range []registry.Key{registry.CURRENT_USER, registry.CLASSES_ROOT} {
+			for _, access := range registryViews() {
+				key, err := registry.OpenKey(root, keyPath, access)
+				if err != nil {
+					continue
+				}
+				if value := registryStringValue(key, ""); value != "" {
+					result = append(result, commandExecutable(value))
+				}
+				_ = key.Close()
+			}
+		}
+	}
+	return uniquePaths(result)
+}
+
+func commandExecutable(command string) string {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return ""
+	}
+	if command[0] == '"' {
+		if end := strings.Index(command[1:], `"`); end >= 0 {
+			return cleanInputPath(command[:end+2])
+		}
+	}
+	lower := strings.ToLower(command)
+	if index := strings.Index(lower, ".exe"); index >= 0 {
+		return cleanInputPath(command[:index+4])
+	}
+	if _, err := os.Stat(command); err == nil {
+		return cleanInputPath(command)
+	}
+	return ""
+}
+
+func wechatProcessPaths() []string {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(snapshot)
+	var result []string
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		name := windows.UTF16ToString(entry.ExeFile[:])
+		if !strings.EqualFold(name, "Weixin.exe") && !strings.EqualFold(name, "WeChat.exe") {
+			continue
+		}
+		process, openErr := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.ProcessID)
+		if openErr != nil {
+			continue
+		}
+		buffer := make([]uint16, 1024)
+		size := uint32(len(buffer))
+		queryErr := windows.QueryFullProcessImageName(process, 0, &buffer[0], &size)
+		_ = windows.CloseHandle(process)
+		if queryErr == nil {
+			result = append(result, windows.UTF16ToString(buffer[:size]))
+		}
+	}
+	return uniquePaths(result)
+}
+
+func startMenuWeChatShortcuts(environment wechatEnvironment) []string {
+	roots := []string{
+		joinIfBase(environment.AppData, "Microsoft", "Windows", "Start Menu", "Programs"),
+		joinIfBase(environment.ProgramData, "Microsoft", "Windows", "Start Menu", "Programs"),
+		joinIfBase(environment.AppData, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar"),
+	}
+	var result []string
+	for _, root := range uniquePaths(roots) {
+		for _, path := range findWeChatShortcuts(root, 5) {
+			result = append(result, path)
+		}
+	}
+	return uniquePaths(result)
+}
+
+func findWeChatShortcuts(root string, maxDepth int) []string {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	var result []string
+	var walk func(string, int)
+	walk = func(directory string, depth int) {
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			path := filepath.Join(directory, entry.Name())
+			if entry.IsDir() {
+				if depth < maxDepth {
+					walk(path, depth+1)
+				}
+				continue
+			}
+			if !strings.EqualFold(filepath.Ext(entry.Name()), ".lnk") {
+				continue
+			}
+			lower := strings.ToLower(entry.Name())
+			if strings.Contains(lower, "weixin") ||
+				strings.Contains(lower, "wechat") ||
+				strings.Contains(entry.Name(), "微信") {
+				result = append(result, path)
+			}
+		}
+	}
+	walk(root, 0)
+	return result
+}
+
+func resolveWindowsShortcut(path string) (string, error) {
+	script := `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut($env:CASEBOOK_SHORTCUT)
+[Console]::Out.Write([Environment]::ExpandEnvironmentVariables($shortcut.TargetPath))
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(
+		ctx,
+		"powershell.exe",
+		"-NoLogo", "-NoProfile", "-NonInteractive",
+		"-ExecutionPolicy", "Bypass",
+		"-EncodedCommand", encodePowerShell(script),
+	)
+	command.Env = append(os.Environ(), "CASEBOOK_SHORTCUT="+path)
+	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", errors.New("读取快捷方式超时")
+		}
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = "PowerShell 无法读取快捷方式"
+		}
+		return "", errors.New(detail)
+	}
+	target := cleanInputPath(stdout.String())
+	if target == "" {
+		return "", errors.New("快捷方式没有目标程序")
+	}
+	return target, nil
 }
 
 func inspectWeChatBridge(path string) (bool, string) {
