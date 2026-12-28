@@ -126,8 +126,11 @@ func (l *Library) MergeTags(sourceName, targetName string) error {
 	if err := transaction.QueryRow(`SELECT id FROM tags WHERE normalized = ?`, sourceNormalized).Scan(&sourceID); err != nil {
 		return errors.New("源标签不存在")
 	}
-	targetID, err := ensureTag(transaction, targetName, time.Now().Unix())
-	if err != nil {
+	var targetID int64
+	if err := transaction.QueryRow(`SELECT id FROM tags WHERE normalized = ?`, targetNormalized).Scan(&targetID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("目标标签不存在")
+		}
 		return err
 	}
 	if _, err := transaction.Exec(`

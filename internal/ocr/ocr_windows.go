@@ -82,13 +82,12 @@ func detectEngines(options Options) ([]EngineInfo, bool, string, WeChatStatus) {
 		Detail:         bridgeDetail,
 	}
 	if bridgeAvailable {
-		environment := baseWeChatEnvironment()
+		environment := currentWeChatEnvironment()
 		var install wechatInstall
 		var err error
 		if status.Manual {
 			install, err = discoverWeChatAt(environment, options.WeChatPath)
 		} else {
-			environment = currentWeChatEnvironment()
 			install, err = discoverWeChat(environment)
 		}
 		if err != nil {
@@ -102,6 +101,9 @@ func detectEngines(options Options) ([]EngineInfo, bool, string, WeChatStatus) {
 			wechat = wechatEngine(install)
 			status.Available = true
 			status.Version = install.displayVersion()
+			status.Custom = install.Custom
+			status.OCRPath = install.OCRPath
+			status.ModelDir = install.ModelDir
 			status.RuntimeDir = install.RuntimeDir
 			status.Source = install.Source
 			status.Detail = "已检测到 " + install.displayVersion()
@@ -125,13 +127,12 @@ func recognizeWithOptions(path string, options Options) (Result, error) {
 	if !bridgeAvailable {
 		fallbackReason = bridgeDetail
 	} else {
-		environment := baseWeChatEnvironment()
+		environment := currentWeChatEnvironment()
 		var install wechatInstall
 		var err error
 		if strings.TrimSpace(options.WeChatPath) != "" {
 			install, err = discoverWeChatAt(environment, options.WeChatPath)
 		} else {
-			environment = currentWeChatEnvironment()
 			install, err = discoverWeChat(environment)
 		}
 		if err != nil {

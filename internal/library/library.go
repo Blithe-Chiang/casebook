@@ -46,6 +46,8 @@ type Library struct {
 	ocrWeChat string
 	watcher   *fsnotify.Watcher
 	onChange  func()
+	healthMu  sync.RWMutex
+	health    ScanHealth
 }
 
 func Init(root, executable, version string) (*Library, error) {
@@ -332,6 +334,7 @@ func (l *Library) scanLoop() {
 		}
 		if err := l.Scan(); err != nil && l.ctx.Err() == nil {
 			// Discovery failures leave the last consistent catalog intact.
+			l.notifyChange()
 		}
 		timer.Reset(30 * time.Second)
 	}
@@ -362,20 +365,32 @@ func (l *Library) watchLoop() {
 			return
 		case event, ok := <-l.watcher.Events:
 			if !ok {
+				if l.ctx.Err() == nil {
+					l.recordWatcherError(errors.New("文件监听已停止"))
+				}
 				return
 			}
+			l.clearWatcherError()
 			if strings.Contains(filepath.ToSlash(event.Name), "/"+hiddenDirName+"/") || filepath.Base(event.Name) == hiddenDirName {
 				continue
 			}
 			if event.Op&fsnotify.Create != 0 {
 				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
-					_ = l.watchTree(event.Name)
+					if err := l.watchTree(event.Name); err != nil {
+						l.recordWatcherError(err)
+					}
 				}
 			}
 			reset()
-		case _, ok := <-l.watcher.Errors:
+		case err, ok := <-l.watcher.Errors:
 			if !ok {
+				if l.ctx.Err() == nil {
+					l.recordWatcherError(errors.New("文件监听已停止"))
+				}
 				return
+			}
+			if err != nil {
+				l.recordWatcherError(err)
 			}
 		case <-timerChannel(debounce):
 			l.scheduleRescan()
@@ -399,10 +414,50 @@ func (l *Library) watchTree(start string) error {
 			if entry.Name() == hiddenDirName && filepath.Clean(path) == filepath.Join(l.root, hiddenDirName) {
 				return filepath.SkipDir
 			}
-			_ = l.watcher.Add(path)
+			if err := l.watcher.Add(path); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
+}
+
+func (l *Library) ScanHealth() ScanHealth {
+	l.healthMu.RLock()
+	defer l.healthMu.RUnlock()
+	return l.health
+}
+
+func (l *Library) recordScan(attempt time.Time, err error) {
+	l.healthMu.Lock()
+	l.health.LastAttempt = attempt
+	if err != nil {
+		l.health.LastError = err.Error()
+	} else {
+		l.health.LastSuccess = attempt
+		l.health.LastError = ""
+	}
+	l.healthMu.Unlock()
+}
+
+func (l *Library) recordWatcherError(err error) {
+	if err == nil {
+		return
+	}
+	l.healthMu.Lock()
+	l.health.WatcherError = err.Error()
+	l.healthMu.Unlock()
+	l.notifyChange()
+}
+
+func (l *Library) clearWatcherError() {
+	l.healthMu.Lock()
+	changed := l.health.WatcherError != ""
+	l.health.WatcherError = ""
+	l.healthMu.Unlock()
+	if changed {
+		l.notifyChange()
+	}
 }
 
 func newID() string {

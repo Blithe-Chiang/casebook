@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -9,8 +10,8 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 
-	"casebook/internal/config"
 	"casebook/internal/library"
+	"casebook/internal/ocr"
 )
 
 func (a *App) refreshOCRInfo() {
@@ -160,12 +161,8 @@ func (a *App) settingsDialog(c *ui.Context, p palette) {
 					a.settingsModal = false
 				}
 				apply := primaryButton(c, "应用", p)
-				canApply := a.settingsChanged() &&
-					(a.settingsMode == config.OCRModeSystem || info.WeChat.Available)
+				canApply := a.settingsChanged()
 				apply.Disabled(!canApply)
-				if !canApply && a.settingsChanged() {
-					apply.Tooltip("当前微信位置不可用，请先修正位置或改用 Windows 自带 OCR")
-				}
 				if apply.Clicked() {
 					a.applyOCRSettings(true)
 				}
@@ -231,16 +228,16 @@ func (a *App) setSettingsWeChatPath(path string) {
 func (a *App) chooseWeChatSource(directory bool) {
 	options := mygo.OpenDialogOptions{
 		Parent: a.win,
-		Title:  "选择微信快捷方式、程序或安装目录",
+		Title:  "选择微信快捷方式、程序或 WeChatOCR",
 	}
 	if directory {
-		options.Title = "选择微信安装目录"
+		options.Title = "选择微信安装目录或自定义 OCR 运行包"
 		options.ButtonLabel = "选择目录"
 		options.Directory = true
 	} else {
 		options.ButtonLabel = "选择"
 		options.Filters = []mygo.FileFilter{{
-			Name:       "微信快捷方式或程序",
+			Name:       "微信、WeChatOCR 或快捷方式",
 			Extensions: []string{"lnk", "exe"},
 		}}
 	}
@@ -256,9 +253,11 @@ func (a *App) chooseWeChatSource(directory bool) {
 
 func (a *App) wechatLocationSection(c *ui.Context, p palette, info library.OCRInfo) {
 	status := info.WeChat
-	sectionLabel(c, "微信位置", p)
-	ui.Text(c, "微信 OCR 需要本机已安装的微信。自动检测失败时，可直接拖入桌面或开始菜单里的微信快捷方式。").
+	sectionLabel(c, "微信 OCR 位置", p)
+	ui.Text(c, "可以使用本机微信的 OCR 组件，也可以指定包含 WeChatOCR.exe、Model 和 mmmojo_64.dll 的自定义兼容运行包。").
 		FontSize(11).TextColor(p.muted)
+	ui.Text(c, "自定义目录可复用本机微信 3.x 的 mmmojo_64.dll；运行包不会随 Casebook 发布。").
+		FontSize(10).TextColor(p.faint)
 
 	statusBackground := p.warning.Mix(p.panel, 0.9)
 	statusBorder := p.warning
@@ -266,7 +265,7 @@ func (a *App) wechatLocationSection(c *ui.Context, p palette, info library.OCRIn
 	statusColor := p.warning
 	statusTitle := "未自动检测到微信 OCR"
 	if status.Manual {
-		statusTitle = "指定的微信位置暂不可用"
+		statusTitle = "指定的 OCR 位置暂不可用"
 	}
 	if status.Available {
 		statusBackground = p.success.Mix(p.panel, 0.9)
@@ -274,6 +273,9 @@ func (a *App) wechatLocationSection(c *ui.Context, p palette, info library.OCRIn
 		statusIcon = lucide.CircleCheck()
 		statusColor = p.success
 		statusTitle = "已检测到微信 OCR"
+		if status.Custom {
+			statusTitle = "已检测到自定义微信 OCR"
+		}
 	}
 	ui.Box(c).AlignSelf(ui.Stretch).Padding(10, 12).Radius(4).
 		Background(statusBackground).Border(1, statusBorder).Children(func() {
@@ -283,8 +285,20 @@ func (a *App) wechatLocationSection(c *ui.Context, p palette, info library.OCRIn
 				ui.Text(c, statusTitle).FontSize(12).FontWeight(650).TextColor(p.text)
 				if status.Available {
 					ui.Text(c, status.Version).FontSize(11).TextColor(p.text)
-					ui.Text(c, status.RuntimeDir).FontSize(11).TextColor(p.muted).SingleLine().
-						Tooltip(status.RuntimeDir)
+					if status.Custom {
+						location := customWeChatLocation(status)
+						if location != "" {
+							ui.Text(c, "运行包："+location).FontSize(11).TextColor(p.muted).SingleLine().
+								Tooltip(location)
+						}
+						if status.RuntimeDir != "" && !sameDisplayPath(status.RuntimeDir, location) {
+							ui.Text(c, "运行组件："+status.RuntimeDir).FontSize(11).TextColor(p.muted).SingleLine().
+								Tooltip(status.RuntimeDir)
+						}
+					} else {
+						ui.Text(c, "运行目录："+status.RuntimeDir).FontSize(11).TextColor(p.muted).SingleLine().
+							Tooltip(status.RuntimeDir)
+					}
 					source := status.Source
 					if source != "" {
 						ui.Text(c, "来源："+source).FontSize(10).TextColor(p.faint)
@@ -292,19 +306,24 @@ func (a *App) wechatLocationSection(c *ui.Context, p palette, info library.OCRIn
 				} else {
 					detail := status.Detail
 					if detail == "" {
-						detail = "请拖入微信快捷方式，或手动选择 Weixin.exe、WeChat.exe 和安装目录。"
+						detail = "请拖入微信快捷方式，或选择 WeChatOCR.exe / 自定义 OCR 运行包目录。"
 					}
 					ui.Text(c, detail).FontSize(11).TextColor(p.muted)
 				}
-				if status.ConfiguredPath != "" {
-					ui.Text(c, "当前指定："+status.ConfiguredPath).FontSize(10).TextColor(p.faint).
-						SingleLine().Tooltip(status.ConfiguredPath)
+				configuredPath := status.ConfiguredPath
+				if status.Available && status.Custom &&
+					sameDisplayPath(configuredPath, customWeChatLocation(status)) {
+					configuredPath = ""
+				}
+				if configuredPath != "" {
+					ui.Text(c, "当前指定："+configuredPath).FontSize(10).TextColor(p.faint).
+						SingleLine().Tooltip(configuredPath)
 				}
 			})
 		})
 	})
 
-	drop := ui.ButtonBase(c).Label("微信位置拖放区").AlignSelf(ui.Stretch).MinHeight(70).
+	drop := ui.ButtonBase(c).Label("微信 OCR 位置拖放区").AlignSelf(ui.Stretch).MinHeight(70).
 		Padding(10, 12).Radius(4).Cursor(ui.CursorPointer)
 	dragOver := drop.FileDragOver()
 	dropped := drop.DroppedFiles()
@@ -323,10 +342,10 @@ func (a *App) wechatLocationSection(c *ui.Context, p palette, info library.OCRIn
 				ui.Icon(c, lucide.Upload()).FontSize(16).TextColor(iconColor)
 			})
 			ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
-				dropTitle := "拖入微信快捷方式、Weixin.exe 或安装目录"
-				dropHint := "支持 .lnk 快捷方式；也可以点击这里选择文件"
+				dropTitle := "拖入微信快捷方式、WeChatOCR.exe 或运行包目录"
+				dropHint := "自定义目录需包含 WeChatOCR.exe、Model 和 mmmojo_64.dll"
 				if dragOver {
-					dropTitle = "松开即可识别微信位置"
+					dropTitle = "松开即可识别 OCR 位置"
 					dropHint = "快捷方式只读取目标路径，不会运行它"
 				}
 				ui.Text(c, dropTitle).FontSize(12).FontWeight(600).TextColor(p.text)
@@ -346,7 +365,7 @@ func (a *App) wechatLocationSection(c *ui.Context, p palette, info library.OCRIn
 		if chooseFile.Clicked() {
 			a.chooseWeChatSource(false)
 		}
-		chooseDirectory := secondaryButton(c, "选择安装目录…", p)
+		chooseDirectory := secondaryButton(c, "选择目录或运行包…", p)
 		if chooseDirectory.Clicked() {
 			a.chooseWeChatSource(true)
 		}
@@ -357,6 +376,30 @@ func (a *App) wechatLocationSection(c *ui.Context, p palette, info library.OCRIn
 			}
 		}
 	})
+}
+
+func customWeChatLocation(status ocr.WeChatStatus) string {
+	if status.ModelDir != "" {
+		return displayParentDir(status.ModelDir)
+	}
+	if status.OCRPath != "" {
+		return displayParentDir(status.OCRPath)
+	}
+	return status.RuntimeDir
+}
+
+func displayParentDir(path string) string {
+	index := strings.LastIndexAny(path, `/\`)
+	if index <= 0 {
+		return path
+	}
+	return path[:index]
+}
+
+func sameDisplayPath(left, right string) bool {
+	left = strings.TrimRight(strings.TrimSpace(left), `/\`)
+	right = strings.TrimRight(strings.TrimSpace(right), `/\`)
+	return left != "" && strings.EqualFold(filepath.Clean(left), filepath.Clean(right))
 }
 
 func (a *App) reidentifyDialog(c *ui.Context, p palette) {

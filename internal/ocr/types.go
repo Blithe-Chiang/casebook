@@ -10,7 +10,6 @@ import (
 const (
 	ModeSystem = "system"
 	ModeAuto   = "auto"
-	ModeWeChat = "wechat"
 )
 
 const (
@@ -64,8 +63,11 @@ type WeChatStatus struct {
 	Supported      bool   `json:"supported"`
 	Available      bool   `json:"available"`
 	Manual         bool   `json:"manual,omitempty"`
+	Custom         bool   `json:"custom,omitempty"`
 	ConfiguredPath string `json:"configured_path,omitempty"`
 	Version        string `json:"version,omitempty"`
+	OCRPath        string `json:"ocr_path,omitempty"`
+	ModelDir       string `json:"model_dir,omitempty"`
 	RuntimeDir     string `json:"runtime_dir,omitempty"`
 	Source         string `json:"source,omitempty"`
 	Detail         string `json:"detail,omitempty"`
@@ -77,8 +79,6 @@ func NormalizeMode(mode string) (string, error) {
 		return ModeSystem, nil
 	case ModeAuto:
 		return ModeAuto, nil
-	case ModeWeChat:
-		return ModeWeChat, nil
 	default:
 		return "", errors.New("不支持的 OCR 引擎模式")
 	}
@@ -92,6 +92,13 @@ func engineSignature(engine, version string, extra ...string) string {
 }
 
 func wechatSignature(install wechatInstall) string {
+	if install.Custom {
+		return engineSignature(
+			EngineWeChatOCR,
+			"wcocr-"+wechatBridgeVersion,
+			"custom="+install.customFingerprint(),
+		)
+	}
 	return engineSignature(
 		EngineWeChatOCR,
 		"wcocr-"+wechatBridgeVersion,

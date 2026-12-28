@@ -37,11 +37,11 @@ func TestSaveOCRSettingsPersistsAndClearsWeChatPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Casebook", "settings.json")
 	store := &Store{path: path}
 	wechatShortcut := `C:\Users\demo\Desktop\微信.lnk`
-	if err := store.SaveOCRSettings(OCRModeWeChat, wechatShortcut); err != nil {
+	if err := store.SaveOCRSettings(OCRModeAuto, wechatShortcut); err != nil {
 		t.Fatal(err)
 	}
 	data := store.Load()
-	if data.OCR.Mode != OCRModeWeChat || data.OCR.WeChatPath != wechatShortcut {
+	if data.OCR.Mode != OCRModeAuto || data.OCR.WeChatPath != wechatShortcut {
 		t.Fatalf("OCR settings = %+v", data.OCR)
 	}
 	if err := store.SaveOCR(OCRModeAuto); err != nil {
@@ -55,5 +55,11 @@ func TestSaveOCRSettingsPersistsAndClearsWeChatPath(t *testing.T) {
 	}
 	if got := store.Load().OCR.WeChatPath; got != "" {
 		t.Fatalf("WeChat path = %q, want empty", got)
+	}
+}
+
+func TestNormalizeOCRModeRejectsRemovedWeChatMode(t *testing.T) {
+	if _, err := NormalizeOCRMode("wechat"); err == nil {
+		t.Fatal("removed wechat mode was accepted")
 	}
 }

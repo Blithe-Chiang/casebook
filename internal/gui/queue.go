@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
@@ -11,13 +12,23 @@ import (
 
 func (a *App) queueView(c *ui.Context, p palette) {
 	paused := a.backend.Paused()
+	scanLabel, scanColor, scanTip := scanHealthPresentation(a.scanHealth, a.scanning, p, time.Now())
 	ui.Column(c).Fill().Background(p.panel).Children(func() {
 		ui.Row(c).Shrink(0).Padding(16, 18, 14, 16).AlignItems(ui.Center).Gap(12).Children(func() {
 			ui.Column(c).Grow(1).Basis(0).Gap(2).Children(func() {
 				ui.Text(c, "处理队列").FontSize(18).FontWeight(680).TextColor(p.text)
 				ui.Text(c, "后台任务不会阻塞已有索引；退出后可从未完成位置恢复。").
 					FontSize(11).TextColor(p.faint)
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Box(c).Size(6, 6).Radius(3).Background(scanColor)
+					ui.Text(c, scanLabel).FontSize(11).TextColor(scanColor).Tooltip(scanTip)
+				})
 			})
+			rescan := secondaryButton(c, "立即重新扫描", p)
+			rescan.Disabled(a.scanning)
+			if rescan.Clicked() {
+				a.rescanLibrary()
+			}
 			pauseLabel := "暂停后台处理"
 			if paused {
 				pauseLabel = "继续后台处理"
@@ -138,6 +149,7 @@ func (a *App) queueTable(c *ui.Context, p palette) {
 
 func (a *App) showItemFromQueue(id string) {
 	a.view = int(viewSearch)
+	a.batchMode = false
 	a.query = ""
 	a.status = ""
 	a.missing = nil
@@ -145,8 +157,14 @@ func (a *App) showItemFromQueue(id string) {
 	a.tagFilter = ""
 	a.nodeFilter = 0
 	a.unorganized = false
+	a.dateFrom = time.Time{}
+	a.dateTo = time.Time{}
+	a.datePreset = ""
+	a.dateOpen = false
+	a.dateDraftFrom = time.Time{}
+	a.dateDraftTo = time.Time{}
 	a.resultIndex = -1
-	a.bulkSelection.Clear()
+	a.clearBulkSelection()
 	a.selectedID = id
 	a.reload()
 	a.selectItem(id)

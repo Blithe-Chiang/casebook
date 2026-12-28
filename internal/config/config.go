@@ -18,7 +18,6 @@ type Data struct {
 const (
 	OCRModeSystem = "system"
 	OCRModeAuto   = "auto"
-	OCRModeWeChat = "wechat"
 )
 
 type OCR struct {
@@ -32,8 +31,6 @@ func NormalizeOCRMode(mode string) (string, error) {
 		return OCRModeSystem, nil
 	case OCRModeAuto:
 		return OCRModeAuto, nil
-	case OCRModeWeChat:
-		return OCRModeWeChat, nil
 	default:
 		return "", errors.New("不支持的 OCR 引擎模式")
 	}

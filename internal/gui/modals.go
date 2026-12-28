@@ -50,7 +50,7 @@ func (a *App) tagsManageModal(c *ui.Context, p palette) {
 					a.tagsModal = false
 				}
 			})
-			ui.Text(c, "标签操作立即保存；重命名保留关联，合并是显式并集，删除只解除标签关系。").
+			ui.Text(c, "重命名保留关联；合并只选择已有标签并先确认；删除只解除标签关系。").
 				FontSize(12).TextColor(p.muted)
 			ui.Row(c).Gap(14).AlignItems(ui.Start).Children(func() {
 				ui.Scroll(c).Width(210).Height(300).Shrink(0).Children(func() {
@@ -89,18 +89,54 @@ func (a *App) tagsManageModal(c *ui.Context, p palette) {
 							a.actionError(err)
 						}
 						ui.Box(c).Height(1).Background(p.border)
-						ui.Text(c, "合并到目标标签（显式操作）").FontSize(11).FontWeight(600).TextColor(p.faint)
-						merge := textInput(c, &a.mergeTagInput, "输入目标标签名称", p, 34)
-						mergeButton := secondaryButton(c, "合并并保留关系", p)
-						mergeButton.AlignSelf(ui.End)
-						if mergeButton.Clicked() || merge.Submitted() {
-							err := a.backend.MergeTags(a.managedTag, a.mergeTagInput)
-							if err == nil {
-								a.managedTag = a.mergeTagInput
-								a.renameTagInput = a.managedTag
+						ui.Text(c, "合并到已有标签").FontSize(11).FontWeight(600).TextColor(p.faint)
+						targets := mergeTagTargets(a.tags, a.managedTag)
+						if len(targets) == 0 {
+							ui.Text(c, "没有其他标签可作为合并目标").FontSize(12).TextColor(p.faint)
+						} else {
+							if !hasMergeTagTarget(targets, a.mergeTagInput) {
 								a.mergeTagInput = ""
 							}
-							a.actionError(err)
+							merge := ui.SelectBase(c, &a.mergeTagInput)
+							display := a.mergeTagInput
+							if display == "" {
+								display = "选择现有目标标签"
+							}
+							merge.Trigger.Height(34).PaddingX(10).Radius(4).Border(1, p.border).
+								Background(p.panel).Cursor(ui.CursorPointer).Children(func() {
+								ui.Row(c).Grow(1).Basis(0).AlignItems(ui.Center).Gap(6).Children(func() {
+									ui.Text(c, display).FontSize(12).
+										TextColor(conditionalColor(a.mergeTagInput == "", p.faint, p.text)).
+										Grow(1).Basis(0)
+									ui.Icon(c, lucide.ChevronDown()).FontSize(13).TextColor(p.faint)
+								})
+							})
+							merge.Popup(func(panel ui.Element) {
+								panel.Padding(4).Radius(4).Background(p.panel).Border(1, p.border)
+								for _, tag := range targets {
+									value := tag
+									item := merge.Item(value.Name).Gap(6).Padding(7, 9).Radius(3).
+										Cursor(ui.CursorPointer)
+									if item.Highlighted() {
+										item.Background(p.selected)
+									}
+									item.Children(func() {
+										ui.Text(c, value.Name).FontSize(12).TextColor(p.text).
+											Grow(1).Basis(0).SingleLine()
+										ui.Text(c, fmt.Sprintf("%d 项", value.Count)).FontSize(11).
+											TextColor(p.faint)
+									})
+								}
+							})
+							mergeButton := secondaryButton(c, "合并并保留关系…", p)
+							mergeButton.AlignSelf(ui.End)
+							mergeButton.Disabled(a.mergeTagInput == "")
+							if mergeButton.Clicked() && a.mergeTagInput != "" {
+								a.mergeTagSource = a.managedTag
+								a.mergeTagTarget = a.mergeTagInput
+								a.mergeTagModal = true
+								a.tagsModal = false
+							}
 						}
 						ui.Box(c).Height(1).Background(p.border)
 						remove := dangerButton(c, "删除标签（不删除资料）", p)
@@ -113,6 +149,107 @@ func (a *App) tagsManageModal(c *ui.Context, p palette) {
 				})
 			})
 		})
+	})
+}
+
+func mergeTagTargets(tags []library.Tag, source string) []library.Tag {
+	sourceKey := tagNameKey(source)
+	targets := make([]library.Tag, 0, len(tags))
+	for _, tag := range tags {
+		if tagNameKey(tag.Name) != sourceKey {
+			targets = append(targets, tag)
+		}
+	}
+	return targets
+}
+
+func hasMergeTagTarget(targets []library.Tag, name string) bool {
+	key := tagNameKey(name)
+	if key == "" {
+		return false
+	}
+	for _, tag := range targets {
+		if tagNameKey(tag.Name) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func tagAssociationCount(tags []library.Tag, name string) int {
+	key := tagNameKey(name)
+	for _, tag := range tags {
+		if tagNameKey(tag.Name) == key {
+			return tag.Count
+		}
+	}
+	return 0
+}
+
+func (a *App) mergeTagConfirm(c *ui.Context, p palette) {
+	source, target := a.mergeTagSource, a.mergeTagTarget
+	sourceCount := tagAssociationCount(a.tags, source)
+	targetCount := tagAssociationCount(a.tags, target)
+	ui.Modal(c, &a.mergeTagModal, func() {
+		ui.Column(c).Width(500).MaxWidthPercent(100).Gap(13).Padding(4).Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(9).Children(func() {
+				iconBox := ui.Box(c).Size(30, 30).Radius(4).
+					Background(p.accentSoft).Center()
+				iconBox.Children(func() {
+					ui.Icon(c, lucide.GitMerge()).FontSize(16).TextColor(p.accent)
+				})
+				ui.Text(c, "将标签「"+source+"」合并到「"+target+"」？").
+					FontSize(18).FontWeight(700).TextColor(p.text).Grow(1).Basis(0)
+			})
+			ui.Box(c).AlignSelf(ui.Stretch).Padding(12).Radius(4).Background(p.chrome).
+				Border(1, p.border).Children(func() {
+				ui.Column(c).Gap(8).Children(func() {
+					mergeTagCountRow(c, p, "源标签", source, sourceCount)
+					ui.Box(c).Height(1).Background(p.divider)
+					mergeTagCountRow(c, p, "保留的目标标签", target, targetCount)
+				})
+			})
+			ui.Text(c, "合并会把源标签的资料关系并入目标标签，重复关系只保留一次；"+
+				"随后删除源标签。资料条目、虚拟位置和原文件都不会被删除。").
+				FontSize(12).TextColor(p.muted)
+			ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
+				cancel := secondaryButton(c, "取消", p)
+				if cancel.Clicked() {
+					a.mergeTagModal = false
+					a.mergeTagSource = ""
+					a.mergeTagTarget = ""
+					a.tagsModal = true
+				}
+				confirm := primaryButton(c, "确认合并", p)
+				if confirm.Clicked() {
+					err := a.backend.MergeTags(source, target)
+					if err != nil {
+						a.mergeTagModal = false
+						a.tagsModal = true
+						a.notify(err.Error(), feedback.ToastError)
+						return
+					}
+					a.mergeTagModal = false
+					a.mergeTagSource = ""
+					a.mergeTagTarget = ""
+					a.managedTag = target
+					a.renameTagInput = target
+					a.mergeTagInput = ""
+					a.tagsModal = true
+					a.reload()
+					a.notify("已合并标签；资料和原文件保持不变", feedback.ToastSuccess)
+				}
+			})
+		})
+	})
+}
+
+func mergeTagCountRow(c *ui.Context, p palette, label, name string, count int) {
+	ui.Row(c).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).FontSize(11).TextColor(p.muted).Width(104).Shrink(0)
+		ui.Text(c, "# "+name).FontSize(12).FontWeight(600).TextColor(p.text).
+			Grow(1).Basis(0).SingleLine()
+		ui.Text(c, fmt.Sprintf("%d 项资料", count)).FontSize(11).TextColor(p.faint).Shrink(0)
 	})
 }
 

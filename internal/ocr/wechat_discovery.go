@@ -38,11 +38,20 @@ type wechatInstall struct {
 	PluginVersion  string
 	RuntimeVersion string
 	OCRPath        string
+	ModelDir       string
 	RuntimeDir     string
 	Source         string
+	Custom         bool
 }
 
 func (install wechatInstall) displayVersion() string {
+	if install.Custom {
+		label := strings.TrimSpace(install.PluginVersion)
+		if label == "" {
+			label = "兼容包"
+		}
+		return fmt.Sprintf("%s · %s", install.ProductName, label)
+	}
 	return fmt.Sprintf("%s %s · OCR %s", install.ProductName, trimVersion(install.RuntimeVersion), install.PluginVersion)
 }
 
@@ -103,6 +112,13 @@ func discoverWeChat(environment wechatEnvironment) (wechatInstall, error) {
 }
 
 func discoverWeChatAt(environment wechatEnvironment, rawPath string) (wechatInstall, error) {
+	if install, matched, err := discoverCustomWeChatOCRAt(environment, rawPath); matched {
+		return install, err
+	}
+	return discoverInstalledWeChatAt(environment, rawPath)
+}
+
+func discoverInstalledWeChatAt(environment wechatEnvironment, rawPath string) (wechatInstall, error) {
 	location, err := resolveWeChatLocation(rawPath, environment.ShortcutResolver)
 	if err != nil {
 		return wechatInstall{}, err
@@ -148,6 +164,241 @@ func discoverWeChatAt(environment wechatEnvironment, rawPath string) (wechatInst
 		return wechatInstall{}, errors.New("已找到微信运行目录，但未检测到对应的微信 OCR 插件")
 	}
 	return wechatInstall{}, errors.New("检测到微信 OCR 插件，但指定位置没有微信运行组件")
+}
+
+func discoverCustomWeChatOCRAt(environment wechatEnvironment, rawPath string) (wechatInstall, bool, error) {
+	input := cleanInputPath(rawPath)
+	if input == "" {
+		return wechatInstall{}, false, nil
+	}
+	target := input
+	shortcut := false
+	if strings.EqualFold(filepath.Ext(target), ".lnk") {
+		if environment.ShortcutResolver == nil {
+			return wechatInstall{}, false, nil
+		}
+		resolved, err := environment.ShortcutResolver(target)
+		if err != nil {
+			return wechatInstall{}, false, nil
+		}
+		target = cleanInputPath(resolved)
+		if target == "" {
+			return wechatInstall{}, false, nil
+		}
+		shortcut = true
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return wechatInstall{}, false, nil
+	}
+	selectedDir := ""
+	exePath := ""
+	switch {
+	case info.IsDir():
+		selectedDir = target
+		exePath = findWeChatOCRExecutable(target)
+	case info.Mode().IsRegular() && strings.EqualFold(filepath.Base(target), "WeChatOCR.exe"):
+		exePath = target
+	default:
+		return wechatInstall{}, false, nil
+	}
+	if exePath == "" {
+		return wechatInstall{}, false, nil
+	}
+	source := "自定义 OCR 运行包"
+	if shortcut {
+		source = "自定义 OCR 运行包（快捷方式）"
+	}
+	install, err := buildCustomWeChatInstall(environment, exePath, selectedDir, source)
+	return install, true, err
+}
+
+func findWeChatOCRExecutable(root string) string {
+	for _, candidate := range []string{
+		filepath.Join(root, "WeChatOCR.exe"),
+		filepath.Join(root, "WeChatOCR", "WeChatOCR.exe"),
+	} {
+		if regularFile(candidate) {
+			return candidate
+		}
+	}
+	candidates := findNamedFiles(root, "WeChatOCR.exe", 2)
+	sort.SliceStable(candidates, func(i, j int) bool {
+		left, leftErr := os.Stat(candidates[i])
+		right, rightErr := os.Stat(candidates[j])
+		if leftErr == nil && rightErr == nil && !left.ModTime().Equal(right.ModTime()) {
+			return left.ModTime().After(right.ModTime())
+		}
+		return candidates[i] > candidates[j]
+	})
+	for _, candidate := range candidates {
+		if regularFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+type modelDirectoryState int
+
+const (
+	modelDirectoryMissing modelDirectoryState = iota
+	modelDirectoryEmpty
+	modelDirectoryReady
+)
+
+func buildCustomWeChatInstall(
+	environment wechatEnvironment,
+	exePath string,
+	selectedDir string,
+	source string,
+) (wechatInstall, error) {
+	exeDir := filepath.Dir(exePath)
+	modelDir, modelState := inspectWeChatModelDir(exeDir)
+	switch modelState {
+	case modelDirectoryMissing:
+		return wechatInstall{}, errors.New("自定义微信 OCR 缺少 Model 模型目录：" + exeDir)
+	case modelDirectoryEmpty:
+		return wechatInstall{}, errors.New("自定义微信 OCR 的 Model 模型目录为空：" + modelDir)
+	}
+
+	runtimeDir := findCustomWeChatRuntimeDir(exeDir, selectedDir)
+	runtimeVersion := "兼容包"
+	if runtimeDir == "" {
+		runtime, ok := discoverRuntime(environment, wechatFamilyWeChat3)
+		if !ok {
+			return wechatInstall{}, errors.New("自定义微信 OCR 缺少 mmmojo_64.dll，且未检测到本机微信 3.x 运行组件")
+		}
+		runtimeDir = filepath.Dir(runtime.path)
+		runtimeVersion = runtime.version
+		source += "；复用本机微信运行组件"
+	}
+
+	bundleDir := selectedDir
+	if bundleDir == "" {
+		bundleDir = exeDir
+	}
+	label := filepath.Base(filepath.Clean(bundleDir))
+	if label == "." || label == "" || label == string(filepath.Separator) {
+		label = "兼容包"
+	}
+	return wechatInstall{
+		Family:         wechatFamilyWeChat3,
+		ProductName:    "自定义微信 OCR",
+		PluginVersion:  label,
+		RuntimeVersion: runtimeVersion,
+		OCRPath:        exePath,
+		ModelDir:       modelDir,
+		RuntimeDir:     runtimeDir,
+		Source:         source,
+		Custom:         true,
+	}, nil
+}
+
+func inspectWeChatModelDir(exeDir string) (string, modelDirectoryState) {
+	entries, err := os.ReadDir(exeDir)
+	if err != nil {
+		return "", modelDirectoryMissing
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.EqualFold(entry.Name(), "Model") {
+			continue
+		}
+		modelDir := filepath.Join(exeDir, entry.Name())
+		if directoryHasRegularFile(modelDir, 3) {
+			return modelDir, modelDirectoryReady
+		}
+		return modelDir, modelDirectoryEmpty
+	}
+	return "", modelDirectoryMissing
+}
+
+func directoryHasRegularFile(root string, maxDepth int) bool {
+	found := false
+	var walk func(string, int)
+	walk = func(directory string, depth int) {
+		if found {
+			return
+		}
+		entries, err := os.ReadDir(directory)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if found {
+				return
+			}
+			path := filepath.Join(directory, entry.Name())
+			if entry.IsDir() {
+				if depth < maxDepth {
+					walk(path, depth+1)
+				}
+				continue
+			}
+			if entry.Type().IsRegular() {
+				found = true
+			}
+		}
+	}
+	walk(root, 0)
+	return found
+}
+
+func findCustomWeChatRuntimeDir(exeDir, selectedDir string) string {
+	candidates := []string{exeDir, selectedDir}
+	if strings.TrimSpace(selectedDir) == "" {
+		candidates = append(candidates, filepath.Dir(exeDir))
+	}
+	for _, directory := range uniquePaths(candidates) {
+		if regularFile(filepath.Join(directory, "mmmojo_64.dll")) {
+			return directory
+		}
+	}
+	return ""
+}
+
+func (install wechatInstall) customFingerprint() string {
+	parts := []string{
+		"exe=" + fileFingerprint(install.OCRPath),
+		"runtime=" + fileFingerprint(filepath.Join(install.RuntimeDir, "mmmojo_64.dll")),
+	}
+	parts = append(parts, modelDirectoryFingerprint(install.ModelDir)...)
+	sort.Strings(parts)
+	return strings.Join(parts, "|")
+}
+
+func fileFingerprint(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return filepath.Base(path) + ":missing"
+	}
+	return fmt.Sprintf("%s:%d:%d", filepath.Base(path), info.Size(), info.ModTime().UnixNano())
+}
+
+func modelDirectoryFingerprint(root string) []string {
+	var parts []string
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+		relative, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return nil
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			return nil
+		}
+		parts = append(parts, fmt.Sprintf(
+			"model/%s:%d:%d",
+			filepath.ToSlash(relative),
+			info.Size(),
+			info.ModTime().UnixNano(),
+		))
+		return nil
+	})
+	sort.Strings(parts)
+	return parts
 }
 
 func resolveWeChatLocation(rawPath string, resolveShortcut func(string) (string, error)) (wechatLocation, error) {

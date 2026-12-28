@@ -3,6 +3,8 @@ package gui
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -15,8 +17,11 @@ func (a *App) searchView(c *ui.Context, p palette) {
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
 		a.sidebar(c, p)
 		verticalRule(c, p)
-		a.searchCenter(c, p, false)
-		if a.detailOpen {
+		a.searchCenter(c, p)
+		if a.batchMode {
+			verticalRule(c, p)
+			a.bulkPanel(c, p)
+		} else if a.detailOpen {
 			verticalRule(c, p)
 			a.detailPanel(c, p)
 		}
@@ -30,9 +35,10 @@ func (a *App) sidebar(c *ui.Context, p palette) {
 				ui.Text(c, "资料库").FontSize(13).FontWeight(650).TextColor(p.text)
 			})
 			allActive := a.status == "" && a.missing == nil && a.kind == "" && a.tagFilter == "" &&
-				a.nodeFilter == 0 && !a.unorganized
+				a.nodeFilter == 0 && !a.unorganized && !a.dateFilterActive()
 			navRow(c, p, lucide.Inbox(), "全部资料", a.stats.Total, allActive, func() {
 				a.clearSidebarFilters()
+				a.resetDateFilterState()
 				a.status = ""
 				a.missing = nil
 				a.kind = ""
@@ -43,6 +49,7 @@ func (a *App) sidebar(c *ui.Context, p palette) {
 			})
 			navRow(c, p, lucide.Clock3(), "待整理", a.stats.Unorganized, a.unorganized, func() {
 				a.clearSidebarFilters()
+				a.resetDateFilterState()
 				a.status = ""
 				a.missing = nil
 				a.kind = ""
@@ -53,6 +60,7 @@ func (a *App) sidebar(c *ui.Context, p palette) {
 			})
 			navRow(c, p, lucide.CircleAlert(), "处理失败", a.stats.Failed, a.status == library.StatusFailed, func() {
 				a.clearSidebarFilters()
+				a.resetDateFilterState()
 				a.status = library.StatusFailed
 				a.missing = nil
 				a.kind = ""
@@ -64,6 +72,7 @@ func (a *App) sidebar(c *ui.Context, p palette) {
 			missing := true
 			navRow(c, p, lucide.FileX(), "缺失文件", a.stats.Missing, a.missing != nil && *a.missing, func() {
 				a.clearSidebarFilters()
+				a.resetDateFilterState()
 				a.status = ""
 				a.missing = &missing
 				a.kind = ""
@@ -108,7 +117,6 @@ func (a *App) sidebar(c *ui.Context, p palette) {
 							a.tagFilter = value.Name
 							a.unorganized = false
 						}
-						a.bulkSelection.Clear()
 						a.resultIndex = -1
 						a.reload()
 					}
@@ -140,7 +148,6 @@ func (a *App) sidebar(c *ui.Context, p palette) {
 }
 
 func (a *App) clearSidebarFilters() {
-	a.bulkSelection.Clear()
 	a.resultIndex = -1
 }
 
@@ -265,7 +272,6 @@ func (a *App) virtualNodeRow(c *ui.Context, p palette, node library.VirtualNode,
 				a.nodeFilter = node.ID
 				a.unorganized = false
 			}
-			a.bulkSelection.Clear()
 			a.resultIndex = -1
 			a.reload()
 		}
@@ -278,15 +284,17 @@ func (a *App) virtualNodeRow(c *ui.Context, p palette, node library.VirtualNode,
 	})
 }
 
-func (a *App) searchCenter(c *ui.Context, p palette, organize bool) {
+func (a *App) searchCenter(c *ui.Context, p palette) {
+	c.OnWindowShortcut(ui.Cmd, ui.KeyF, func() {
+		a.focusSearch = true
+		if a.win != nil {
+			a.win.Invalidate()
+		}
+	})
 	pane(c, p).Grow(1).Basis(0).MinWidth(0).Children(func() {
 		ui.Column(c).Shrink(0).Padding(10, 14, 8, 14).Gap(8).Children(func() {
 			ui.Row(c).Height(28).AlignItems(ui.Center).Gap(10).Children(func() {
-				title := "资料库"
-				if organize {
-					title = "整理资料"
-				}
-				ui.Text(c, title).FontSize(15).FontWeight(650).TextColor(p.text).Shrink(0)
+				ui.Text(c, "资料库").FontSize(15).FontWeight(650).TextColor(p.text).Shrink(0)
 				ui.Text(c, fmt.Sprintf("%d 项", a.total)).FontSize(11).TextColor(p.faint).Shrink(0)
 				ui.Box(c).Grow(1).Basis(0)
 				if a.hasActiveFilters() {
@@ -299,7 +307,7 @@ func (a *App) searchCenter(c *ui.Context, p palette, organize bool) {
 						a.tagFilter = ""
 						a.nodeFilter = 0
 						a.unorganized = false
-						a.bulkSelection.Clear()
+						a.resetDateFilterState()
 						a.resultIndex = -1
 						a.reload()
 					}
@@ -308,17 +316,36 @@ func (a *App) searchCenter(c *ui.Context, p palette, organize bool) {
 			search := ui.Row(c).Height(34).AlignItems(ui.Center).PaddingX(10).Gap(8).
 				Background(p.panel).Border(1, p.border).Radius(4)
 			var input ui.Element
+			var clearSearch ui.Element
+			hasClearSearch := false
 			search.Children(func() {
 				ui.Icon(c, lucide.Search()).FontSize(16).TextColor(p.faint)
 				input = ui.TextInputBase(c, &a.query).Grow(1).Basis(0).MinWidth(0).FontSize(13).
 					TextColor(p.text).PlaceholderColor(p.faint).FocusRing(false).
 					Placeholder("搜索文件名、邮件主题、发件人、正文或 OCR 文字")
+				if a.query != "" {
+					clearSearch = ui.ButtonBase(c).Label("清除搜索词").Size(26, 26).Padding(0).Radius(3).
+						Background(ui.Hex("#00000000")).Cursor(ui.CursorPointer).Tooltip("清除搜索词")
+					clearSearch.Children(func() {
+						ui.Icon(c, lucide.X()).FontSize(14).TextColor(p.muted)
+					})
+					hasClearSearch = true
+				}
 			})
+			if hasClearSearch && clearSearch.Clicked() {
+				a.query = ""
+				a.queryReadyAt = time.Time{}
+				a.resultIndex = -1
+				a.reload()
+			}
+			if a.focusSearch {
+				input.Focus()
+				a.focusSearch = false
+			}
 			if input.Focused() {
 				search.Border(1, p.accent)
 			}
 			if input.Changed() {
-				a.bulkSelection.Clear()
 				a.queryReadyAt = time.Now().Add(queryReloadDelay)
 			}
 			if input.Submitted() {
@@ -333,15 +360,20 @@ func (a *App) searchCenter(c *ui.Context, p palette, organize bool) {
 					button := commandButton(c, value.label, a.kind == value.value, p)
 					if button.Clicked() {
 						a.kind = value.value
-						a.bulkSelection.Clear()
 						a.reload()
+					}
+				}
+				a.dateRangeControl(c, p)
+				if a.dateFilterActive() {
+					filter := removableFilter(c, p, a.dateRangeChipLabel())
+					if filter.Clicked() {
+						a.clearDateFilter()
 					}
 				}
 				if a.tagFilter != "" {
 					filter := removableFilter(c, p, "标签："+a.tagFilter)
 					if filter.Clicked() {
 						a.tagFilter = ""
-						a.bulkSelection.Clear()
 						a.reload()
 					}
 				}
@@ -349,7 +381,6 @@ func (a *App) searchCenter(c *ui.Context, p palette, organize bool) {
 					filter := removableFilter(c, p, "待整理：无标签、无虚拟位置")
 					if filter.Clicked() {
 						a.unorganized = false
-						a.bulkSelection.Clear()
 						a.reload()
 					}
 				}
@@ -359,10 +390,15 @@ func (a *App) searchCenter(c *ui.Context, p palette, organize bool) {
 							filter := removableFilter(c, p, "目录："+node.Name+"（含子目录）")
 							if filter.Clicked() {
 								a.nodeFilter = 0
-								a.bulkSelection.Clear()
 								a.reload()
 							}
 						}
+					}
+				}
+				if a.sortColumn != "" {
+					filter := removableFilter(c, p, sortChipLabel(a.sortColumn, a.sortDescending))
+					if filter.Clicked() {
+						a.setSort("", false)
 					}
 				}
 			})
@@ -376,7 +412,7 @@ func (a *App) searchCenter(c *ui.Context, p palette, organize bool) {
 				ui.Text(c, empty.description).FontSize(12).TextColor(p.faint)
 			})
 		} else {
-			a.resultsTable(c, p, organize)
+			a.resultsTable(c, p)
 			if a.total > len(a.results) {
 				horizontalRule(c, p)
 				ui.Row(c).Height(38).Shrink(0).PaddingX(14).AlignItems(ui.Center).Gap(10).
@@ -407,6 +443,12 @@ func (a *App) emptySearchState() searchEmptyState {
 			description: "可以缩短关键词，或清除搜索与其他筛选后重试。",
 		}
 	}
+	if a.dateFilterActive() {
+		return searchEmptyState{
+			icon: lucide.Calendar(), title: "这个时间范围内没有资料",
+			description: "可以扩大日期范围，或清除日期筛选后重试。",
+		}
+	}
 	switch {
 	case a.unorganized:
 		return searchEmptyState{
@@ -431,7 +473,7 @@ func (a *App) emptySearchState() searchEmptyState {
 	case a.tagFilter != "":
 		return searchEmptyState{
 			icon: lucide.Inbox(), title: "这个标签下没有资料",
-			description: "可以在整理页为资料添加这个标签，或切换到其他标签。",
+			description: "可以在详情或批量整理时为资料添加这个标签，或切换到其他标签。",
 		}
 	case a.kind != "":
 		return searchEmptyState{
@@ -448,7 +490,7 @@ func (a *App) emptySearchState() searchEmptyState {
 
 func (a *App) hasActiveFilters() bool {
 	return a.query != "" || a.status != "" || a.missing != nil || a.kind != "" ||
-		a.tagFilter != "" || a.nodeFilter > 0 || a.unorganized
+		a.tagFilter != "" || a.nodeFilter > 0 || a.unorganized || a.dateFilterActive()
 }
 
 func removableFilter(c *ui.Context, p palette, label string) ui.Element {
@@ -461,10 +503,10 @@ func removableFilter(c *ui.Context, p palette, label string) ui.Element {
 	})
 }
 
-func (a *App) resultsTable(c *ui.Context, p palette, organize bool) {
+func (a *App) resultsTable(c *ui.Context, p palette) {
 	width, _ := c.Size()
 	reserved := navigationWidth + 2
-	if organize {
+	if a.batchMode {
 		reserved += bulkWidth
 	} else if a.detailOpen {
 		reserved += detailWidth
@@ -472,19 +514,19 @@ func (a *App) resultsTable(c *ui.Context, p palette, organize bool) {
 	showSource := width-reserved >= 610
 
 	columns := make([]ui.TableColumn, 0, 6)
-	if organize {
+	if a.batchMode {
 		columns = append(columns, ui.TableColumn{Title: "选", ID: "select", Width: 40, Align: ui.Center, Fixed: true})
 	}
 	columns = append(columns,
-		ui.TableColumn{Title: "类型", ID: "type", Width: 72, Fixed: true},
-		ui.TableColumn{Title: "标题 / 主题", ID: "title", MinWidth: 150, Fixed: true},
+		ui.TableColumn{Title: "类型", ID: library.SortColumnType, Width: 72, Fixed: true, Sortable: true},
+		ui.TableColumn{Title: "标题 / 主题", ID: library.SortColumnTitle, MinWidth: 150, Fixed: true, Sortable: true},
 	)
 	if showSource {
-		columns = append(columns, ui.TableColumn{Title: "来源", ID: "source", Width: 132, Fixed: true})
+		columns = append(columns, ui.TableColumn{Title: "来源", ID: library.SortColumnSource, Width: 132, Fixed: true, Sortable: true})
 	}
 	columns = append(columns,
-		ui.TableColumn{Title: "日期", ID: "date", Width: 94, Align: ui.End, Fixed: true},
-		ui.TableColumn{Title: "状态", ID: "status", Width: 88, Fixed: true},
+		ui.TableColumn{Title: "日期", ID: library.SortColumnDate, Width: 94, Align: ui.End, Fixed: true, Sortable: true},
+		ui.TableColumn{Title: "状态", ID: library.SortColumnStatus, Width: 88, Fixed: true, Sortable: true},
 	)
 
 	a.resultList.Key = func(row int) any { return a.results[row].ID }
@@ -492,10 +534,31 @@ func (a *App) resultsTable(c *ui.Context, p palette, organize bool) {
 	a.resultList.Label = func(row int) string { return a.results[row].Title }
 	a.resultList.RowHeight = tableRowHeight
 	a.resultList.Selection = nil
+	tableSort := ui.SortOrder{Column: a.sortColumn, Descending: a.sortDescending}
+	a.resultList.Sort = &tableSort
+	a.resultList.HeaderMenu = func(menu *ui.Menu, col int) {
+		if col < 0 || col >= len(columns) {
+			return
+		}
+		column := columns[col].ID
+		if !sortableResultColumn(column) {
+			return
+		}
+		if menu.Item("默认顺序").Checked(a.sortColumn == "").Chosen() {
+			a.setSort("", false)
+		}
+		if menu.Item("升序").Checked(a.sortColumn == column && !a.sortDescending).Chosen() {
+			a.setSort(column, false)
+		}
+		if menu.Item("降序").Checked(a.sortColumn == column && a.sortDescending).Chosen() {
+			a.setSort(column, true)
+		}
+	}
+	a.resultList.CellMenu = a.resultCellMenu
 	table := ui.Table(c, &a.resultList, columns, len(a.results), func(row, col int) {
 		item := a.results[row]
 		index := 0
-		if organize {
+		if a.batchMode {
 			if col == index {
 				ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 					selected := a.bulkSelection.Has(item.ID)
@@ -505,9 +568,9 @@ func (a *App) resultsTable(c *ui.Context, p palette, organize bool) {
 					})
 					if toggle.Clicked() {
 						if selected {
-							a.bulkSelection.Remove(item.ID)
+							a.unselectBulkItem(item.ID)
 						} else {
-							a.bulkSelection.Add(item.ID)
+							a.selectBulkItem(item)
 						}
 					}
 				})
@@ -519,10 +582,10 @@ func (a *App) resultsTable(c *ui.Context, p palette, organize bool) {
 		case 0:
 			resultTypeCell(c, p, item)
 		case 1:
-			resultTitleCell(c, p, item)
+			a.resultTitleCell(c, p, item)
 		case 2:
 			if showSource {
-				resultSourceCell(c, p, item)
+				a.resultSourceCell(c, p, item)
 				return
 			}
 			resultDateCell(c, p, item)
@@ -536,9 +599,99 @@ func (a *App) resultsTable(c *ui.Context, p palette, organize bool) {
 			resultStatusCell(c, p, item)
 		}
 	}).Grow(1).Basis(0).MinHeight(0).Background(p.panel)
+	if tableSort.Column != a.sortColumn || tableSort.Descending != a.sortDescending {
+		column, descending := resolveHeaderSort(a.sortColumn, a.sortDescending, tableSort)
+		a.setSort(column, descending)
+	}
 	if table.Changed() && a.resultIndex >= 0 && a.resultIndex < len(a.results) {
 		a.selectItem(a.results[a.resultIndex].ID)
 	}
+	if table.Submitted() {
+		a.openSelectedFromList()
+	}
+}
+
+func (a *App) openSelectedFromList() {
+	if a.batchMode || a.resultIndex < 0 || a.resultIndex >= len(a.results) {
+		return
+	}
+	a.openItem(a.results[a.resultIndex])
+}
+
+func (a *App) resultCellMenu(menu *ui.Menu, row, col int) {
+	if row < 0 || row >= len(a.results) {
+		return
+	}
+	item := a.results[row]
+	if a.batchMode {
+		selected := a.bulkSelection.Has(item.ID)
+		label := "选中此项"
+		if selected {
+			label = "取消选中此项"
+		}
+		if menu.Item(label).Chosen() {
+			if selected {
+				a.unselectBulkItem(item.ID)
+			} else {
+				a.selectBulkItem(item)
+			}
+		}
+	} else {
+		if menu.Item("查看详情").Chosen() {
+			a.resultIndex = row
+			a.selectItem(item.ID)
+		}
+		if menu.Item("批量整理并勾选此项").Chosen() {
+			a.enterBatchMode()
+			a.selectBulkItem(item)
+		}
+		menu.Separator()
+	}
+	if menu.Item("打开原文件").Disabled(item.Missing).Chosen() {
+		a.openItem(item)
+	}
+	menu.Separator()
+
+	actionItems := a.contextActionItems(item)
+	menu.Submenu("虚拟目录", func(submenu *ui.Menu) {
+		if len(a.nodes) == 0 {
+			submenu.Item("还没有虚拟目录").Disabled(true)
+			return
+		}
+		for _, node := range a.nodes {
+			value := node
+			checked := itemsAllInNode(actionItems, value.ID)
+			if submenu.Item(value.Name).Checked(checked).Chosen() {
+				targets := a.contextActionItems(item)
+				a.toggleNodeForItems(targets, value, checked)
+			}
+		}
+	})
+	menu.Submenu("常用标签", func(submenu *ui.Menu) {
+		if len(a.tags) == 0 {
+			submenu.Item("还没有标签").Disabled(true)
+			return
+		}
+		for _, tag := range a.tags {
+			value := tag
+			checked := itemsAllHaveTag(actionItems, value.Name)
+			if submenu.Item(value.Name).Checked(checked).Chosen() {
+				targets := a.contextActionItems(item)
+				if checked {
+					a.removeTagsFromItems(targets, []string{value.Name})
+				} else {
+					a.addTagsToItems(targets, []string{value.Name})
+				}
+			}
+		}
+	})
+}
+
+func (a *App) contextActionItems(item library.Item) []library.Item {
+	if a.batchMode && a.bulkSelection.Has(item.ID) {
+		return a.selectedBulkItems()
+	}
+	return []library.Item{item}
 }
 
 func resultTypeCell(c *ui.Context, p palette, item library.Item) {
@@ -554,16 +707,17 @@ func resultTypeCell(c *ui.Context, p palette, item library.Item) {
 	})
 }
 
-func resultTitleCell(c *ui.Context, p palette, item library.Item) {
+func (a *App) resultTitleCell(c *ui.Context, p palette, item library.Item) {
 	ui.Column(c).Grow(1).Basis(0).MinWidth(0).Gap(1).Children(func() {
-		ui.Text(c, item.Title).FontSize(13).FontWeight(600).TextColor(p.text).
-			SingleLine().Tooltip(item.Title)
+		ui.RichText(c, searchHighlightSpans(item.Title, a.query, p, 600)...).
+			FontSize(13).FontWeight(600).TextColor(p.text).SingleLine().Tooltip(item.Title)
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 			secondary := item.Snippet
 			if secondary == "" {
 				secondary = item.RelPath
 			}
-			ui.Text(c, secondary).FontSize(11).TextColor(p.muted).SingleLine().Grow(1).Basis(0).MinWidth(0)
+			ui.RichText(c, searchHighlightSpans(secondary, a.query, p, 450)...).
+				FontSize(11).TextColor(p.muted).SingleLine().Grow(1).Basis(0).MinWidth(0)
 			for index, tag := range item.Tags {
 				if index >= 2 {
 					break
@@ -574,12 +728,78 @@ func resultTitleCell(c *ui.Context, p palette, item library.Item) {
 	})
 }
 
-func resultSourceCell(c *ui.Context, p palette, item library.Item) {
+func (a *App) resultSourceCell(c *ui.Context, p palette, item library.Item) {
 	source := item.Sender
 	if item.Kind != library.KindMSG || source == "" {
 		source = baseName(item.RelPath)
 	}
-	ui.Text(c, source).FontSize(12).TextColor(p.muted).SingleLine().Tooltip(source)
+	ui.RichText(c, searchHighlightSpans(source, a.query, p, 450)...).
+		FontSize(12).TextColor(p.muted).SingleLine().Tooltip(source)
+}
+
+func searchHighlightSpans(text, query string, p palette, weight int) []ui.Span {
+	if text == "" {
+		return []ui.Span{{Text: ""}}
+	}
+	ranges := searchMatchRanges(text, query)
+	if len(ranges) == 0 {
+		return []ui.Span{{Text: text, Weight: weight}}
+	}
+	spans := make([]ui.Span, 0, len(ranges)*2+1)
+	cursor := 0
+	for _, match := range ranges {
+		if match[0] > cursor {
+			spans = append(spans, ui.Span{Text: text[cursor:match[0]], Weight: weight})
+		}
+		spans = append(spans, ui.Span{
+			Text: text[match[0]:match[1]], Weight: max(weight, 650),
+			Color: p.accent, Background: p.accentSoft, Radius: 2,
+		})
+		cursor = match[1]
+	}
+	if cursor < len(text) {
+		spans = append(spans, ui.Span{Text: text[cursor:], Weight: weight})
+	}
+	return spans
+}
+
+func searchMatchRanges(text, query string) [][2]int {
+	lowered := strings.ToLower(text)
+	terms := strings.Fields(strings.ToLower(query))
+	var ranges [][2]int
+	for _, term := range terms {
+		for offset := 0; offset < len(lowered); {
+			index := strings.Index(lowered[offset:], term)
+			if index < 0 {
+				break
+			}
+			start := offset + index
+			end := start + len(term)
+			ranges = append(ranges, [2]int{start, end})
+			offset = end
+		}
+	}
+	if len(ranges) == 0 {
+		return nil
+	}
+	sort.Slice(ranges, func(i, j int) bool {
+		if ranges[i][0] == ranges[j][0] {
+			return ranges[i][1] > ranges[j][1]
+		}
+		return ranges[i][0] < ranges[j][0]
+	})
+	merged := ranges[:1]
+	for _, current := range ranges[1:] {
+		last := &merged[len(merged)-1]
+		if current[0] <= last[1] {
+			if current[1] > last[1] {
+				last[1] = current[1]
+			}
+			continue
+		}
+		merged = append(merged, current)
+	}
+	return merged
 }
 
 func resultDateCell(c *ui.Context, p palette, item library.Item) {
@@ -602,7 +822,7 @@ func itemDisplayDate(item library.Item) string {
 	if value.IsZero() {
 		return "—"
 	}
-	return value.Format("2006-01-02")
+	return value.Local().Format("2006-01-02")
 }
 
 func statusLabel(item library.Item) string {

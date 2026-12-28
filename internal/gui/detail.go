@@ -108,12 +108,20 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 						}
 						for _, tag := range item.Tags {
 							value := tag
-							chip := ui.ButtonBase(c).Label(value).Height(26).PaddingX(8).Radius(3).
-								Background(p.accentSoft).Cursor(ui.CursorPointer).Children(func() {
-								ui.Text(c, "# "+value+"  ×").FontSize(11).TextColor(p.accent)
+							var remove ui.Element
+							ui.Row(c).Height(26).AlignItems(ui.Center).Radius(3).
+								Background(p.accentSoft).Children(func() {
+								ui.Text(c, "# "+value).FontSize(11).TextColor(p.accent).
+									Padding(0, 4, 0, 8)
+								remove = ui.ButtonBase(c).Label("移除标签 " + value).Height(26).Width(24).
+									Padding(0).Radius(3).Background(ui.Hex("#00000000")).
+									Cursor(ui.CursorPointer).Tooltip("移除标签")
+								remove.Children(func() {
+									ui.Icon(c, lucide.X()).FontSize(12).TextColor(p.accent)
+								})
 							})
-							if chip.Clicked() {
-								a.actionError(a.backend.RemoveTag([]string{item.ID}, value))
+							if remove.Clicked() {
+								a.removeTagsFromItems([]library.Item{*item}, []string{value})
 							}
 						}
 					})
@@ -157,11 +165,9 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 						remove := quietButton(c, "移除", p)
 						remove.Tooltip("仅从此虚拟位置移除")
 						if remove.Clicked() {
-							if err := a.backend.RemoveFromNode([]string{item.ID}, value.NodeID); err != nil {
-								a.actionError(err)
-								return
-							}
-							a.reload()
+							a.toggleNodeForItems([]library.Item{*item}, library.VirtualNode{
+								ID: value.NodeID, Name: value.Path,
+							}, true)
 						}
 					})
 				}
@@ -209,10 +215,31 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 					})
 				}
 
-				if item.Kind == library.KindImage && a.preview != nil && a.previewID == item.ID {
+				if item.Kind == library.KindImage && a.previewState == previewReady &&
+					a.preview != nil && a.previewID == item.ID {
 					ui.Box(c).AlignSelf(ui.Stretch).Height(220).Padding(8).Radius(3).
 						Background(p.bg).Border(1, p.divider).Children(func() {
 						ui.Image(c, a.preview).Fill().Fit(ui.Contain)
+					})
+				} else if item.Kind == library.KindImage && a.previewState == previewFailed {
+					message := a.previewError
+					if message == "" {
+						message = "无法生成图片预览"
+					}
+					ui.Column(c).AlignSelf(ui.Stretch).Height(154).AlignItems(ui.Center).
+						Justify(ui.Center).Gap(8).Padding(14).Radius(3).Background(p.bg).
+						Border(1, p.divider).Children(func() {
+						ui.Icon(c, lucide.ImageOff()).FontSize(24).TextColor(p.faint)
+						ui.Text(c, message).FontSize(12).TextColor(p.muted).
+							AlignSelf(ui.Center).TextAlign(ui.Center)
+						if !item.Missing {
+							open := secondaryButton(c, "用系统程序打开", p)
+							open.Height(28)
+							open.Tooltip("交给系统默认程序打开原文件")
+							if open.Clicked() {
+								a.openItem(*item)
+							}
+						}
 					})
 				} else if item.Kind == library.KindImage {
 					ui.Box(c).AlignSelf(ui.Stretch).Height(130).Radius(3).Background(p.bg).
@@ -240,6 +267,10 @@ func (a *App) detailPanel(c *ui.Context, p palette) {
 }
 
 func (a *App) openItem(item library.Item) {
+	if item.Missing {
+		a.notify("原文件已缺失，无法打开", feedback.ToastError)
+		return
+	}
 	path := filepath.Join(a.backend.CurrentRoot(), filepath.FromSlash(item.RelPath))
 	if err := mygo.Shell.OpenPath(path); err != nil {
 		a.notify("无法交给系统程序打开原文件", feedback.ToastError)

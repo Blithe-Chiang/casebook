@@ -301,6 +301,14 @@ func (m *Manager) Scan() error {
 	return library.Scan()
 }
 
+func (m *Manager) ScanHealth() ScanHealth {
+	library, err := m.current()
+	if err != nil {
+		return ScanHealth{}
+	}
+	return library.ScanHealth()
+}
+
 func (m *Manager) current() (*Library, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

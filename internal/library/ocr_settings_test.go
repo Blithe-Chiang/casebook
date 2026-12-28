@@ -8,9 +8,49 @@ import (
 	"testing"
 	"time"
 
+	"casebook/internal/config"
 	"casebook/internal/ocr"
 	"casebook/internal/testfixture"
 )
+
+func TestOCRChoicesOnlyIncludeSystemAndAuto(t *testing.T) {
+	choices := ocrChoices([]OCREngineStatus{
+		{ID: ocr.EngineWindowsOCR, Name: "Windows 自带 OCR", Available: true},
+		{ID: ocr.EngineWeChatOCR, Name: "微信 OCR", Available: false},
+	})
+	if len(choices) != 2 {
+		t.Fatalf("choices = %+v", choices)
+	}
+	for _, choice := range choices {
+		if choice.Mode == config.OCRModeSystem {
+			continue
+		}
+		if choice.Mode != config.OCRModeAuto || !choice.Available {
+			t.Fatalf("unexpected OCR choice: %+v", choice)
+		}
+		if !strings.Contains(choice.Description, "Windows 自带 OCR") {
+			t.Fatalf("auto choice description = %q", choice.Description)
+		}
+	}
+}
+
+func TestOCRChoicesDescribeAvailableWeChatFallback(t *testing.T) {
+	choices := ocrChoices([]OCREngineStatus{
+		{ID: ocr.EngineWindowsOCR, Name: "Windows 自带 OCR", Available: true},
+		{ID: ocr.EngineWeChatOCR, Name: "微信 OCR", Version: "自定义微信 OCR · wco_data", Available: true},
+	})
+	for _, choice := range choices {
+		if choice.Mode != config.OCRModeAuto {
+			continue
+		}
+		if !strings.Contains(choice.Description, "自定义微信 OCR · wco_data") ||
+			!strings.Contains(choice.Description, "回退 Windows 自带 OCR") {
+			t.Fatalf("auto choice description = %q", choice.Description)
+		}
+		return
+	}
+	t.Fatal("auto choice missing")
+}
 
 func TestReidentifyImageUsesCurrentEngineAndKeepsUserData(t *testing.T) {
 	root := t.TempDir()

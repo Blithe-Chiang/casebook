@@ -30,15 +30,21 @@ type storedItem struct {
 	missing       bool
 }
 
-func (l *Library) Scan() error {
+func (l *Library) Scan() (err error) {
 	l.scanMu.Lock()
 	defer l.scanMu.Unlock()
 	if l.ctx.Err() != nil {
 		return nil
 	}
+	attempt := time.Now().UTC()
+	before := l.ScanHealth()
 	changed := false
 	defer func() {
-		if changed {
+		if err == nil && l.ctx.Err() != nil {
+			return
+		}
+		l.recordScan(attempt, err)
+		if changed || err != nil || before.LastSuccess.IsZero() || before.LastError != "" {
 			l.notifyChange()
 		}
 	}()
@@ -213,7 +219,9 @@ func (l *Library) walkFiles() ([]diskFile, error) {
 				return filepath.SkipDir
 			}
 			if l.watcher != nil {
-				_ = l.watcher.Add(path)
+				if watchErr := l.watcher.Add(path); watchErr != nil {
+					l.recordWatcherError(watchErr)
+				}
 			}
 			return nil
 		}

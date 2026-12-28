@@ -19,6 +19,15 @@ import (
 
 type appView int
 
+type previewState int
+
+const (
+	previewNone previewState = iota
+	previewLoading
+	previewReady
+	previewFailed
+)
+
 const (
 	defaultResultLimit = 500
 	resultPageSize     = 500
@@ -28,7 +37,6 @@ const (
 
 const (
 	viewSearch appView = iota
-	viewOrganize
 	viewQueue
 )
 
@@ -36,31 +44,46 @@ type App struct {
 	backend *library.Manager
 	win     *mygo.Window
 
-	view int
+	view      int
+	batchMode bool
 
-	query       string
-	status      string
-	missing     *bool
-	kind        string
-	tagFilter   string
-	nodeFilter  int64
-	unorganized bool
-	results     []library.Item
-	total       int
-	resultLimit int
-	queueItems  []library.Item
-	stats       library.Stats
-	tags        []library.Tag
-	nodes       []library.VirtualNode
-	selectedID  string
-	selected    *library.Item
-	previewID   string
-	preview     ui.ImageSource
-	detailOpen  bool
+	query          string
+	status         string
+	missing        *bool
+	kind           string
+	tagFilter      string
+	nodeFilter     int64
+	unorganized    bool
+	dateFrom       time.Time
+	dateTo         time.Time
+	datePreset     string
+	dateOpen       bool
+	dateDraftFrom  time.Time
+	dateDraftTo    time.Time
+	sortColumn     string
+	sortDescending bool
+	results        []library.Item
+	total          int
+	resultLimit    int
+	queueItems     []library.Item
+	stats          library.Stats
+	scanHealth     library.ScanHealth
+	scanning       bool
+	focusSearch    bool
+	tags           []library.Tag
+	nodes          []library.VirtualNode
+	selectedID     string
+	selected       *library.Item
+	previewID      string
+	preview        ui.ImageSource
+	previewState   previewState
+	previewError   string
+	detailOpen     bool
 
 	resultList     ui.ListState
 	resultIndex    int
 	bulkSelection  ui.Selection[string]
+	bulkItems      map[string]library.Item
 	queueList      ui.ListState
 	collapsedNodes map[int64]bool
 
@@ -73,6 +96,9 @@ type App struct {
 	managedTag        string
 	renameTagInput    string
 	mergeTagInput     string
+	mergeTagModal     bool
+	mergeTagSource    string
+	mergeTagTarget    string
 	initModal         bool
 	pendingRoot       string
 	pendingCount      int
@@ -115,6 +141,7 @@ func New(backend *library.Manager) *App {
 		resultIndex:    -1,
 		resultLimit:    defaultResultLimit,
 		collapsedNodes: map[int64]bool{},
+		bulkItems:      map[string]library.Item{},
 	}
 	recent := backend.Recent()
 	if len(recent) > 0 {
@@ -190,8 +217,6 @@ func (a *App) View(c *ui.Context) {
 		} else {
 			ui.Box(c).Grow(1).Basis(0).MinHeight(0).Children(func() {
 				switch appView(a.view) {
-				case viewOrganize:
-					a.organizeView(c, p)
 				case viewQueue:
 					a.queueView(c, p)
 				default:
@@ -208,6 +233,9 @@ func (a *App) View(c *ui.Context) {
 		}
 		if a.deleteTag {
 			a.deleteTagConfirm(c, p)
+		}
+		if a.mergeTagModal {
+			a.mergeTagConfirm(c, p)
 		}
 		if a.createNodeModal {
 			a.createNodeDialog(c, p)
@@ -278,9 +306,9 @@ func (a *App) titleBar(c *ui.Context, p palette) {
 		if a.backend.CurrentRoot() != "" {
 			ui.Row(c).Height(44).Shrink(0).Padding(0, right, 0, left).Gap(2).
 				AlignItems(ui.Center).Background(p.chrome).Children(func() {
-				labels := []string{"资料库", "整理", "处理队列"}
+				labels := []string{"资料库", "处理队列"}
 				for index, label := range labels {
-					active := a.view == index
+					active := appView(a.view) == appView(index)
 					button := ui.ButtonBase(c).Label(label).Height(44).PaddingX(14).Cursor(ui.CursorPointer)
 					button.Background(ui.Hex("#00000000"))
 					button.Children(func() {
@@ -291,33 +319,64 @@ func (a *App) titleBar(c *ui.Context, p palette) {
 						})
 					})
 					if button.Clicked() {
-						if appView(a.view) == viewOrganize && appView(index) != viewOrganize {
-							a.bulkSelection.Clear()
+						if appView(index) != viewSearch {
+							a.batchMode = false
+							a.clearBulkSelection()
 						}
 						a.view = index
 						a.selectedID = ""
 						a.selected = nil
 						a.preview = nil
+						a.previewID = ""
+						a.previewState = previewNone
+						a.previewError = ""
 						a.resultIndex = -1
 						a.reload()
 					}
 				}
 				ui.Box(c).Grow(1).Basis(0)
 				if appView(a.view) == viewSearch {
-					toggle := ui.ButtonBase(c).Label(toggleDetailLabel(a.detailOpen)).Height(30).
-						PaddingX(9).Radius(4).Cursor(ui.CursorPointer)
-					if toggle.Clicked() {
-						a.detailOpen = !a.detailOpen
-					}
-					toggle.Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-							icon := lucide.PanelRightOpen()
-							if a.detailOpen {
-								icon = lucide.PanelRightClose()
+					ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+						batchLabel := "批量整理"
+						if a.batchMode {
+							batchLabel = "退出批量整理"
+						}
+						batch := ui.ButtonBase(c).Label(batchLabel).Height(30).PaddingX(9).Radius(4).
+							Background(conditionalColor(a.batchMode, p.accentSoft, ui.Hex("#00000000"))).
+							Cursor(ui.CursorPointer)
+						if batch.Clicked() {
+							if a.batchMode {
+								a.exitBatchMode()
+							} else {
+								a.enterBatchMode()
 							}
-							ui.Icon(c, icon).FontSize(15).TextColor(p.muted)
-							ui.Text(c, toggleDetailLabel(a.detailOpen)).FontSize(12).TextColor(p.muted)
+						}
+						batch.Children(func() {
+							ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+								ui.Icon(c, lucide.ListChecks()).FontSize(15).
+									TextColor(conditionalColor(a.batchMode, p.accent, p.muted))
+								ui.Text(c, batchLabel).FontSize(12).
+									FontWeight(boolInt(a.batchMode, 600, 450)).
+									TextColor(conditionalColor(a.batchMode, p.accent, p.muted))
+							})
 						})
+						if !a.batchMode {
+							toggle := ui.ButtonBase(c).Label(toggleDetailLabel(a.detailOpen)).Height(30).
+								PaddingX(9).Radius(4).Cursor(ui.CursorPointer)
+							if toggle.Clicked() {
+								a.detailOpen = !a.detailOpen
+							}
+							toggle.Children(func() {
+								ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+									icon := lucide.PanelRightOpen()
+									if a.detailOpen {
+										icon = lucide.PanelRightClose()
+									}
+									ui.Icon(c, icon).FontSize(15).TextColor(p.muted)
+									ui.Text(c, toggleDetailLabel(a.detailOpen)).FontSize(12).TextColor(p.muted)
+								})
+							})
+						}
 					})
 				}
 			})
@@ -333,22 +392,51 @@ func toggleDetailLabel(open bool) string {
 	return "显示详情"
 }
 
+func (a *App) enterBatchMode() {
+	if appView(a.view) != viewSearch {
+		return
+	}
+	a.batchMode = true
+	a.clearBulkSelection()
+}
+
+func (a *App) exitBatchMode() {
+	a.batchMode = false
+	a.clearBulkSelection()
+}
+
 func (a *App) statusBar(c *ui.Context, p palette) {
 	horizontalRule(c, p)
 	ui.Row(c).Height(28).Shrink(0).PaddingX(14).AlignItems(ui.Center).Gap(12).
 		Background(p.chrome).Children(func() {
 		var summary string
 		switch appView(a.view) {
-		case viewOrganize:
-			summary = fmt.Sprintf("已选 %d 项 · 共 %d 项", a.bulkSelection.Len(), a.total)
 		case viewQueue:
 			summary = fmt.Sprintf("待处理列表 %d 项", len(a.queueItems))
 		default:
-			summary = fmt.Sprintf("共 %d 项", a.total)
+			if a.batchMode {
+				summary = fmt.Sprintf("批量整理 · 已选 %d 项 · 共 %d 项", a.bulkSelection.Len(), a.total)
+				if outside := a.selectionOutsideVisible(); outside > 0 {
+					summary = fmt.Sprintf("批量整理 · 已选 %d 项（%d 项不在当前结果中）· 共 %d 项",
+						a.bulkSelection.Len(), outside, a.total)
+				}
+			} else {
+				summary = fmt.Sprintf("共 %d 项", a.total)
+			}
 		}
 		ui.Text(c, summary).FontSize(11).TextColor(p.muted).Shrink(0)
 		ui.Text(c, "资料库："+a.backend.CurrentRoot()).FontSize(11).TextColor(p.faint).
 			SingleLine().Grow(1).Basis(0).MinWidth(0).TextAlign(ui.End)
+		scanLabel, scanColor, scanTip := scanHealthPresentation(a.scanHealth, a.scanning, p, time.Now())
+		ui.Text(c, scanLabel).FontSize(11).TextColor(scanColor).Shrink(0).Tooltip(scanTip)
+		rescan := ui.ButtonBase(c).Label("立即重新扫描").Height(24).Width(24).Radius(3).
+			Background(ui.Hex("#00000000")).Cursor(ui.CursorPointer).Tooltip("立即重新扫描资料库")
+		rescan.Children(func() {
+			ui.Icon(c, lucide.RefreshCw()).FontSize(13).TextColor(p.muted)
+		})
+		if rescan.Clicked() {
+			a.rescanLibrary()
+		}
 		paused := a.backend.Paused()
 		queue := backgroundStatus(a.stats, paused)
 		ui.Text(c, queue).FontSize(11).
@@ -459,18 +547,23 @@ func (a *App) openLibrary(root string, initialize bool) {
 
 func (a *App) resetLibraryState() {
 	a.view = 0
+	a.batchMode = false
 	a.results = nil
 	a.queueItems = nil
 	a.stats = library.Stats{}
+	a.scanHealth = library.ScanHealth{}
 	a.tags = nil
 	a.nodes = nil
 	a.selected = nil
 	a.selectedID = ""
 	a.preview = nil
+	a.previewID = ""
+	a.previewState = previewNone
+	a.previewError = ""
 	a.resultIndex = -1
 	a.resultList = ui.ListState{}
 	a.queueList = ui.ListState{}
-	a.bulkSelection.Clear()
+	a.clearBulkSelection()
 	a.collapsedNodes = map[int64]bool{}
 	a.locationModal = false
 	a.createNodeModal = false
@@ -481,6 +574,14 @@ func (a *App) resetLibraryState() {
 	a.deleteNodeID = 0
 	a.deleteImpact = library.NodeDeletionImpact{}
 	a.unorganized = false
+	a.dateFrom = time.Time{}
+	a.dateTo = time.Time{}
+	a.datePreset = ""
+	a.dateOpen = false
+	a.dateDraftFrom = time.Time{}
+	a.dateDraftTo = time.Time{}
+	a.sortColumn = ""
+	a.sortDescending = false
 	a.resultLimit = defaultResultLimit
 	a.resultFilterKey = ""
 	a.queryReadyAt = time.Time{}
@@ -489,6 +590,9 @@ func (a *App) resetLibraryState() {
 	a.locationNodeQuery = ""
 	a.deleteTag = false
 	a.deleteTagName = ""
+	a.mergeTagModal = false
+	a.mergeTagSource = ""
+	a.mergeTagTarget = ""
 	a.settingsModal = false
 	a.settingsMode = ""
 	a.settingsWeChat = ""
@@ -496,6 +600,7 @@ func (a *App) resetLibraryState() {
 	a.ocrInfo = library.OCRInfo{}
 	a.reidentifyModal = false
 	a.reidentifyImpact = library.OCRReidentifyImpact{}
+	a.focusSearch = false
 }
 
 func (a *App) resetFilters() {
@@ -506,12 +611,24 @@ func (a *App) resetFilters() {
 	a.tagFilter = ""
 	a.nodeFilter = 0
 	a.unorganized = false
+	a.dateFrom = time.Time{}
+	a.dateTo = time.Time{}
+	a.datePreset = ""
+	a.dateOpen = false
+	a.dateDraftFrom = time.Time{}
+	a.dateDraftTo = time.Time{}
+	a.sortColumn = ""
+	a.sortDescending = false
+	a.batchMode = false
 	a.selectedID = ""
 	a.selected = nil
 	a.preview = nil
+	a.previewID = ""
+	a.previewState = previewNone
+	a.previewError = ""
 	a.resultIndex = -1
 	a.resultList = ui.ListState{}
-	a.bulkSelection.Clear()
+	a.clearBulkSelection()
 	a.collapsedNodes = map[int64]bool{}
 	a.resultLimit = defaultResultLimit
 	a.resultFilterKey = ""
@@ -526,6 +643,7 @@ func (a *App) reload() {
 	a.queryReadyAt = time.Time{}
 	a.reloadAt = time.Time{}
 	a.seenVersion = a.changeVersion.Load()
+	a.scanHealth = a.backend.ScanHealth()
 	stats, statsErr := a.backend.Stats()
 	if statsErr == nil {
 		a.stats = stats
@@ -539,7 +657,6 @@ func (a *App) reload() {
 		a.nodes = nodes
 		if a.nodeFilter > 0 && !hasVirtualNode(nodes, a.nodeFilter) {
 			a.nodeFilter = 0
-			a.bulkSelection.Clear()
 			a.resultIndex = -1
 		}
 	}
@@ -553,13 +670,17 @@ func (a *App) reload() {
 		a.resultLimit = defaultResultLimit
 	}
 	filter := library.SearchFilter{
-		Query:       a.query,
-		Status:      a.status,
-		Missing:     a.missing,
-		Kind:        a.kind,
-		NodeID:      a.nodeFilter,
-		Unorganized: a.unorganized,
-		Limit:       a.resultLimit,
+		Query:          a.query,
+		Status:         a.status,
+		Missing:        a.missing,
+		Kind:           a.kind,
+		NodeID:         a.nodeFilter,
+		Unorganized:    a.unorganized,
+		DateFrom:       a.dateFrom,
+		DateTo:         a.dateTo,
+		SortColumn:     a.sortColumn,
+		SortDescending: a.sortDescending,
+		Limit:          a.resultLimit,
 	}
 	if a.tagFilter != "" {
 		filter.Tags = []string{a.tagFilter}
@@ -568,7 +689,7 @@ func (a *App) reload() {
 	if searchErr == nil {
 		a.results = search.Items
 		a.total = search.Total
-		a.pruneBulkSelection()
+		a.syncBulkItems()
 		if a.selectedID != "" && !resultContains(a.results, a.selectedID) {
 			a.clearSelectedItem()
 		}
@@ -590,8 +711,9 @@ func (a *App) filterStateKey() string {
 	if a.missing != nil {
 		missing = fmt.Sprintf("%t", *a.missing)
 	}
-	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%t",
-		a.query, a.status, missing, a.kind, a.tagFilter, a.nodeFilter, a.unorganized)
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%d\x00%t\x00%s\x00%s",
+		a.query, a.status, missing, a.kind, a.tagFilter, a.nodeFilter, a.unorganized,
+		a.dateFrom.Format(time.RFC3339Nano), a.dateTo.Format(time.RFC3339Nano))
 }
 
 func resultContains(items []library.Item, id string) bool {
@@ -608,6 +730,8 @@ func (a *App) clearSelectedItem() {
 	a.selected = nil
 	a.preview = nil
 	a.previewID = ""
+	a.previewState = previewNone
+	a.previewError = ""
 	a.resultIndex = -1
 	a.locationModal = false
 }
@@ -671,33 +795,59 @@ func (a *App) selectItem(id string) {
 	a.selected = &item
 	a.preview = nil
 	a.previewID = ""
+	a.previewState = previewNone
+	a.previewError = ""
 	if item.Kind == library.KindImage && !item.Missing {
+		a.previewState = previewLoading
 		path := filepath.Join(a.backend.CurrentRoot(), filepath.FromSlash(item.RelPath))
 		a.loadPreview(id, path)
+	} else if item.Kind == library.KindImage {
+		a.previewState = previewFailed
+		a.previewError = "原文件已缺失，无法生成预览"
 	}
 }
 
 func (a *App) loadPreview(id, path string) {
 	go func() {
 		info, err := os.Stat(path)
-		if err != nil || info.Size() > 24<<20 {
+		if err != nil {
+			a.setPreviewFailure(id, "无法读取原文件，无法生成预览")
+			return
+		}
+		if info.Size() > 24<<20 {
+			a.setPreviewFailure(id, "图片超过 24 MB，暂不生成缩略预览")
 			return
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
+			a.setPreviewFailure(id, "读取图片失败，无法生成预览")
 			return
 		}
 		source, err := ui.DecodeImage(data)
 		if err != nil {
+			a.setPreviewFailure(id, "无法解码图片，文件可能已损坏或格式不受支持")
 			return
 		}
 		a.update(func() {
 			if a.selectedID == id {
 				a.preview = source
 				a.previewID = id
+				a.previewState = previewReady
+				a.previewError = ""
 			}
 		})
 	}()
+}
+
+func (a *App) setPreviewFailure(id, message string) {
+	a.update(func() {
+		if a.selectedID == id {
+			a.preview = nil
+			a.previewID = ""
+			a.previewState = previewFailed
+			a.previewError = message
+		}
+	})
 }
 
 func (a *App) update(fn func()) {
@@ -777,20 +927,149 @@ func (a *App) selectedIDs() []string {
 	return ids
 }
 
-func (a *App) pruneBulkSelection() {
-	visible := map[string]bool{}
+func (a *App) clearBulkSelection() {
+	a.bulkSelection.Clear()
+	clear(a.bulkItems)
+}
+
+func (a *App) selectBulkItem(item library.Item) {
+	if a.bulkItems == nil {
+		a.bulkItems = map[string]library.Item{}
+	}
+	a.bulkSelection.Add(item.ID)
+	a.bulkItems[item.ID] = item
+}
+
+func (a *App) unselectBulkItem(id string) {
+	a.bulkSelection.Remove(id)
+	delete(a.bulkItems, id)
+}
+
+func (a *App) syncBulkItems() {
+	if a.bulkItems == nil {
+		a.bulkItems = map[string]library.Item{}
+	}
+	for _, item := range a.results {
+		if a.bulkSelection.Has(item.ID) {
+			a.bulkItems[item.ID] = item
+		}
+	}
+}
+
+func (a *App) selectedBulkItems() []library.Item {
+	items := make([]library.Item, 0, a.bulkSelection.Len())
+	for id := range a.bulkSelection.All() {
+		if item, ok := a.bulkItems[id]; ok {
+			items = append(items, item)
+			continue
+		}
+		found := false
+		for _, item := range a.results {
+			if item.ID == id {
+				items = append(items, item)
+				found = true
+				break
+			}
+		}
+		if found || a.backend == nil {
+			continue
+		}
+		if item, err := a.backend.GetItem(id); err == nil {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func (a *App) allVisibleSelected() bool {
+	if len(a.results) == 0 {
+		return false
+	}
+	for _, item := range a.results {
+		if !a.bulkSelection.Has(item.ID) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *App) toggleAllVisibleSelection() {
+	if a.allVisibleSelected() {
+		for _, item := range a.results {
+			a.unselectBulkItem(item.ID)
+		}
+		return
+	}
+	for _, item := range a.results {
+		a.selectBulkItem(item)
+	}
+}
+
+func (a *App) selectionOutsideVisible() int {
+	visible := make(map[string]bool, len(a.results))
 	for _, item := range a.results {
 		visible[item.ID] = true
 	}
-	var stale []string
+	outside := 0
 	for id := range a.bulkSelection.All() {
 		if !visible[id] {
-			stale = append(stale, id)
+			outside++
 		}
 	}
-	for _, id := range stale {
-		a.bulkSelection.Remove(id)
+	return outside
+}
+
+func (a *App) rescanLibrary() {
+	if a.scanning {
+		return
 	}
+	a.scanning = true
+	a.run(func() {
+		err := a.backend.Scan()
+		a.update(func() {
+			a.scanning = false
+			a.scanHealth = a.backend.ScanHealth()
+			if err != nil {
+				a.notify("扫描失败："+err.Error(), feedback.ToastError)
+			} else {
+				a.notify("资料库扫描完成", feedback.ToastSuccess)
+			}
+			a.reload()
+		})
+	})
+}
+
+func scanHealthPresentation(health library.ScanHealth, scanning bool, p palette, now time.Time) (string, ui.Color, string) {
+	if scanning {
+		return "正在扫描", p.accent, "正在重新扫描资料库"
+	}
+	if health.LastError != "" {
+		tip := "上次扫描失败：" + health.LastError
+		if !health.LastSuccess.IsZero() {
+			tip += "；上次成功：" + formatScanTime(health.LastSuccess, now)
+		}
+		return "扫描异常", p.danger, tip
+	}
+	if health.WatcherError != "" {
+		return "监听异常", p.warning, "文件监听异常：" + health.WatcherError + "；Casebook 仍会定期扫描资料库"
+	}
+	if health.LastSuccess.IsZero() {
+		return "尚未完成扫描", p.faint, "资料库还没有完成首次扫描"
+	}
+	tip := "上次成功扫描：" + health.LastSuccess.Local().Format("2006-01-02 15:04:05")
+	if !health.LastAttempt.IsZero() && health.LastAttempt.After(health.LastSuccess) {
+		tip += "；最近尝试：" + health.LastAttempt.Local().Format("2006-01-02 15:04:05")
+	}
+	return "上次扫描 " + formatScanTime(health.LastSuccess, now), p.muted, tip
+}
+
+func formatScanTime(value time.Time, now time.Time) string {
+	local := value.Local()
+	today := now.Local().Format("2006-01-02")
+	if local.Format("2006-01-02") == today {
+		return local.Format("15:04")
+	}
+	return local.Format("01-02 15:04")
 }
 
 func (a *App) actionError(err error) {
@@ -832,7 +1111,6 @@ func (a *App) deleteNodeAndReload() {
 	}
 	if losesFilter {
 		a.nodeFilter = 0
-		a.bulkSelection.Clear()
 		a.resultIndex = -1
 	}
 	delete(a.collapsedNodes, a.deleteNodeID)

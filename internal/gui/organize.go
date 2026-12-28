@@ -11,23 +11,31 @@ import (
 	"casebook/internal/library"
 )
 
-func (a *App) organizeView(c *ui.Context, p palette) {
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		a.sidebar(c, p)
-		verticalRule(c, p)
-		a.searchCenter(c, p, true)
-		verticalRule(c, p)
-		a.bulkPanel(c, p)
-	})
-}
-
 func (a *App) bulkPanel(c *ui.Context, p palette) {
 	ui.Column(c).Width(bulkWidth).Shrink(0).AlignSelf(ui.Stretch).Background(p.panel).Children(func() {
 		ui.Column(c).Padding(16, 16, 12, 16).Gap(3).Children(func() {
 			ui.Text(c, "批量整理").FontSize(15).FontWeight(650).TextColor(p.text)
 			ui.Text(c, fmt.Sprintf("%d 项已选择 · 原文件保持不变", a.bulkSelection.Len())).
 				FontSize(11).TextColor(p.faint)
+			if outside := a.selectionOutsideVisible(); outside > 0 {
+				ui.Text(c, fmt.Sprintf("其中 %d 项不在当前结果中，操作仍会保留", outside)).
+					FontSize(11).TextColor(p.accent)
+			}
 		})
+		if len(a.results) > 0 {
+			ui.Row(c).Padding(10, 16, 4, 16).Children(func() {
+				label := "全选当前结果"
+				if a.allVisibleSelected() {
+					label = "取消全选当前结果"
+				}
+				selectAll := secondaryButton(c, label, p)
+				selectAll.Height(28)
+				selectAll.Grow(1).Basis(0)
+				if selectAll.Clicked() {
+					a.toggleAllVisibleSelection()
+				}
+			})
+		}
 		horizontalRule(c, p)
 		ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).Children(func() {
 			ui.Column(c).AlignSelf(ui.Stretch).Padding(14, 16, 18, 16).Gap(12).Children(func() {
@@ -36,11 +44,11 @@ func (a *App) bulkPanel(c *ui.Context, p palette) {
 				ui.Row(c).Gap(6).Children(func() {
 					add := secondaryButton(c, "添加到所选", p)
 					if add.Clicked() || input.Submitted() {
-						a.bulkAddTags(a.selectedIDs(), splitTagInput(a.bulkTagInput))
+						a.bulkAddTags(a.selectedBulkItems(), splitTagInput(a.bulkTagInput))
 					}
 					remove := dangerQuietButton(c, "移除同名标签", p)
 					if remove.Clicked() {
-						a.bulkRemoveTags(a.selectedIDs(), splitTagInput(a.bulkTagInput))
+						a.bulkRemoveTags(a.selectedBulkItems(), splitTagInput(a.bulkTagInput))
 					}
 				})
 				if len(a.tags) > 0 {
@@ -99,11 +107,11 @@ func (a *App) bulkPanel(c *ui.Context, p palette) {
 					row.Tooltip(fmt.Sprintf("目录含 %d 项（含子目录）；当前所选直接位于此目录 %d/%d 项",
 						value.SubtreeCount, selectedInNode, totalSelected))
 					if row.Clicked() {
-						ids := a.selectedIDs()
-						if len(ids) == 0 {
+						items := a.selectedBulkItems()
+						if len(items) == 0 {
 							a.notify("请先勾选需要整理的资料", feedback.ToastInfo)
 						} else {
-							a.bulkToggleNode(ids, value, checked)
+							a.toggleNodeForItems(items, value, checked)
 						}
 					}
 				}
@@ -112,19 +120,23 @@ func (a *App) bulkPanel(c *ui.Context, p palette) {
 		horizontalRule(c, p)
 		ui.Column(c).Padding(10, 14, 12, 14).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("已选 %d 项", a.bulkSelection.Len())).FontSize(11).
+				summary := fmt.Sprintf("已选 %d 项", a.bulkSelection.Len())
+				if outside := a.selectionOutsideVisible(); outside > 0 {
+					summary += fmt.Sprintf(" · %d 项在筛选外", outside)
+				}
+				ui.Text(c, summary).FontSize(11).
 					TextColor(p.muted).Grow(1).Basis(0)
 				clear := quietButton(c, "清空选择", p)
 				if clear.Clicked() {
-					a.bulkSelection.Clear()
+					a.clearBulkSelection()
 				}
 			})
 		})
 	})
 }
 
-func (a *App) bulkAddTags(ids, names []string) {
-	if len(ids) == 0 {
+func (a *App) bulkAddTags(items []library.Item, names []string) {
+	if len(items) == 0 {
 		a.notify("请先勾选需要整理的资料", feedback.ToastInfo)
 		return
 	}
@@ -133,9 +145,14 @@ func (a *App) bulkAddTags(ids, names []string) {
 		a.notify("请输入要添加的标签", feedback.ToastInfo)
 		return
 	}
-	selected := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		selected[id] = true
+	a.addTagsToItems(items, names)
+	a.bulkTagInput = ""
+}
+
+func (a *App) addTagsToItems(items []library.Item, names []string) {
+	names = cleanBulkTagNames(names)
+	if len(items) == 0 || len(names) == 0 {
+		return
 	}
 	type tagUndo struct {
 		name    string
@@ -149,8 +166,8 @@ func (a *App) bulkAddTags(ids, names []string) {
 	var changes []tagUndo
 	for _, name := range names {
 		var changed []string
-		for _, item := range a.results {
-			if selected[item.ID] && !itemHasTag(item, name) {
+		for _, item := range items {
+			if !itemHasTag(item, name) {
 				changed = append(changed, item.ID)
 			}
 		}
@@ -160,17 +177,20 @@ func (a *App) bulkAddTags(ids, names []string) {
 			})
 		}
 	}
-	if err := a.backend.AddTags(ids, names); err != nil {
+	if err := a.backend.AddTags(itemIDs(items), names); err != nil {
 		a.notify(err.Error(), feedback.ToastError)
 		return
 	}
-	a.bulkTagInput = ""
 	a.reload()
 	if len(changes) == 0 {
 		a.notify("所选资料已经带有这些标签", feedback.ToastInfo)
 		return
 	}
-	a.notifyUndo("已为所选资料添加标签", func() error {
+	message := "已为所选资料添加标签"
+	if len(items) == 1 {
+		message = "已添加标签"
+	}
+	a.notifyUndo(message, func() error {
 		for _, change := range changes {
 			if err := a.backend.RemoveTag(change.ids, change.name); err != nil {
 				return err
@@ -185,8 +205,8 @@ func (a *App) bulkAddTags(ids, names []string) {
 	})
 }
 
-func (a *App) bulkRemoveTags(ids, names []string) {
-	if len(ids) == 0 {
+func (a *App) bulkRemoveTags(items []library.Item, names []string) {
+	if len(items) == 0 {
 		a.notify("请先勾选需要整理的资料", feedback.ToastInfo)
 		return
 	}
@@ -195,9 +215,13 @@ func (a *App) bulkRemoveTags(ids, names []string) {
 		a.notify("请输入要移除的标签", feedback.ToastInfo)
 		return
 	}
-	selected := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		selected[id] = true
+	a.removeTagsFromItems(items, names)
+}
+
+func (a *App) removeTagsFromItems(items []library.Item, names []string) {
+	names = cleanBulkTagNames(names)
+	if len(items) == 0 || len(names) == 0 {
+		return
 	}
 	type tagUndo struct {
 		name string
@@ -206,8 +230,8 @@ func (a *App) bulkRemoveTags(ids, names []string) {
 	var changes []tagUndo
 	for _, name := range names {
 		var changed []string
-		for _, item := range a.results {
-			if selected[item.ID] && itemHasTag(item, name) {
+		for _, item := range items {
+			if itemHasTag(item, name) {
 				changed = append(changed, item.ID)
 			}
 		}
@@ -227,7 +251,11 @@ func (a *App) bulkRemoveTags(ids, names []string) {
 		a.notify("所选资料没有这些标签", feedback.ToastInfo)
 		return
 	}
-	a.notifyUndo("已从所选资料移除标签", func() error {
+	message := "已从所选资料移除标签"
+	if len(items) == 1 {
+		message = "已移除标签"
+	}
+	a.notifyUndo(message, func() error {
 		for _, change := range changes {
 			if err := a.backend.AddTags(change.ids, []string{change.name}); err != nil {
 				return err
@@ -237,16 +265,9 @@ func (a *App) bulkRemoveTags(ids, names []string) {
 	})
 }
 
-func (a *App) bulkToggleNode(ids []string, node library.VirtualNode, remove bool) {
-	selected := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		selected[id] = true
-	}
+func (a *App) toggleNodeForItems(items []library.Item, node library.VirtualNode, remove bool) {
 	var existing, missing []string
-	for _, item := range a.results {
-		if !selected[item.ID] {
-			continue
-		}
+	for _, item := range items {
 		if itemInNode(item, node.ID) {
 			existing = append(existing, item.ID)
 		} else {
@@ -280,13 +301,50 @@ func (a *App) bulkToggleNode(ids []string, node library.VirtualNode, remove bool
 	})
 }
 
+func itemIDs(items []library.Item) []string {
+	ids := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if item.ID == "" || seen[item.ID] {
+			continue
+		}
+		seen[item.ID] = true
+		ids = append(ids, item.ID)
+	}
+	return ids
+}
+
+func itemsAllInNode(items []library.Item, nodeID int64) bool {
+	if len(items) == 0 {
+		return false
+	}
+	for _, item := range items {
+		if !itemInNode(item, nodeID) {
+			return false
+		}
+	}
+	return true
+}
+
+func itemsAllHaveTag(items []library.Item, name string) bool {
+	if len(items) == 0 {
+		return false
+	}
+	for _, item := range items {
+		if !itemHasTag(item, name) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) nodePlacement(nodeID int64) (selected, total int) {
 	total = a.bulkSelection.Len()
 	if total == 0 {
 		return 0, 0
 	}
-	for _, item := range a.results {
-		if a.bulkSelection.Has(item.ID) && itemInNode(item, nodeID) {
+	for _, item := range a.selectedBulkItems() {
+		if itemInNode(item, nodeID) {
 			selected++
 		}
 	}

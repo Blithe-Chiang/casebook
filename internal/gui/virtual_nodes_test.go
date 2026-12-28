@@ -2,6 +2,7 @@ package gui
 
 import (
 	"testing"
+	"time"
 
 	"casebook/internal/library"
 )
@@ -107,6 +108,11 @@ func TestFilterKeyAndSelectionHelpers(t *testing.T) {
 	app.query = "second"
 	if firstKey == app.filterStateKey() {
 		t.Fatal("filter key did not change with the query")
+	}
+	beforeDate := app.filterStateKey()
+	app.dateFrom = time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)
+	if beforeDate == app.filterStateKey() {
+		t.Fatal("filter key did not change with the date range")
 	}
 	items := []library.Item{{ID: "one"}, {ID: "two"}}
 	if !resultContains(items, "two") || resultContains(items, "three") {

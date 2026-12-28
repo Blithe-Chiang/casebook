@@ -16,6 +16,14 @@ const (
 	KindImage = "image"
 )
 
+const (
+	SortColumnType   = "type"
+	SortColumnTitle  = "title"
+	SortColumnSource = "source"
+	SortColumnDate   = "date"
+	SortColumnStatus = "status"
+)
+
 type Manifest struct {
 	FormatVersion int       `json:"format_version"`
 	ID            string    `json:"id"`
@@ -60,21 +68,32 @@ type VirtualLocation struct {
 }
 
 type SearchFilter struct {
-	Query         string
-	Tags          []string
-	NodeID        int64
-	Kind          string
-	Status        string
-	RefreshStatus string
-	Missing       *bool
-	Unorganized   bool
-	Limit         int
-	Offset        int
+	Query          string
+	Tags           []string
+	NodeID         int64
+	Kind           string
+	Status         string
+	RefreshStatus  string
+	Missing        *bool
+	Unorganized    bool
+	DateFrom       time.Time
+	DateTo         time.Time
+	SortColumn     string
+	SortDescending bool
+	Limit          int
+	Offset         int
 }
 
 type SearchResult struct {
 	Items []Item `json:"items"`
 	Total int    `json:"total"`
+}
+
+type ScanHealth struct {
+	LastAttempt  time.Time
+	LastSuccess  time.Time
+	LastError    string
+	WatcherError string
 }
 
 type Stats struct {

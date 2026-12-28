@@ -89,8 +89,6 @@ func (l *Library) ocrInfoFor(options ocr.Options) (OCRInfo, error) {
 		WeChat:              detection.WeChat,
 		Engines:             make([]OCREngineStatus, 0, len(detection.Engines)),
 	}
-	wechatAvailable := false
-	var wechatStatus EngineInfoView
 	for _, engine := range detection.Engines {
 		status := OCREngineStatus{
 			ID:        engine.ID,
@@ -100,58 +98,11 @@ func (l *Library) ocrInfoFor(options ocr.Options) (OCRInfo, error) {
 			Available: engine.Available,
 		}
 		info.Engines = append(info.Engines, status)
-		if engine.ID == ocr.EngineWeChatOCR && engine.Available {
-			wechatAvailable = true
-			wechatStatus = EngineInfoView{Name: engine.Name, Version: engine.Version, Detail: engine.Detail}
-		}
 	}
 	if len(info.Engines) == 1 {
 		info.Mode = config.OCRModeSystem
-		engine := info.Engines[0]
-		info.Choices = []OCRChoice{{
-			Mode:        config.OCRModeSystem,
-			Title:       engine.Name,
-			Description: engine.Detail,
-			Available:   engine.Available,
-		}}
-	} else {
-		systemName := "Windows 自带 OCR"
-		systemDetail := "使用 Windows 已安装的 OCR 语言包。"
-		for _, engine := range info.Engines {
-			if engine.ID == ocr.EngineWindowsOCR {
-				systemName = engine.Name
-				systemDetail = engine.Detail
-				break
-			}
-		}
-		wechatDetail := "仅 Windows x64 可用"
-		for _, engine := range info.Engines {
-			if engine.ID == ocr.EngineWeChatOCR {
-				wechatDetail = engine.Detail
-				break
-			}
-		}
-		info.Choices = []OCRChoice{
-			{
-				Mode:        config.OCRModeSystem,
-				Title:       systemName,
-				Description: systemDetail,
-				Available:   true,
-			},
-			{
-				Mode:        config.OCRModeAuto,
-				Title:       "自动（优先微信 OCR）",
-				Description: "检测到微信 OCR 时优先使用；不可用或失败时回退 Windows 自带 OCR。",
-				Available:   wechatAvailable,
-			},
-			{
-				Mode:        config.OCRModeWeChat,
-				Title:       "微信 OCR（实验性）",
-				Description: wechatChoiceDescription(wechatStatus, wechatDetail),
-				Available:   wechatAvailable,
-			},
-		}
 	}
+	info.Choices = ocrChoices(info.Engines)
 	count, engines, err := l.differentOCREngines(detection.Preferred.ID)
 	if err != nil {
 		return OCRInfo{}, err
@@ -161,20 +112,46 @@ func (l *Library) ocrInfoFor(options ocr.Options) (OCRInfo, error) {
 	return info, nil
 }
 
-type EngineInfoView struct {
-	Name    string
-	Version string
-	Detail  string
-}
-
-func wechatChoiceDescription(status EngineInfoView, fallback string) string {
-	if status.Version != "" {
-		return status.Version + "；切换后不会自动覆盖已有图片，可手动重新识别。"
+func ocrChoices(engines []OCREngineStatus) []OCRChoice {
+	if len(engines) == 1 {
+		engine := engines[0]
+		return []OCRChoice{{
+			Mode:        config.OCRModeSystem,
+			Title:       engine.Name,
+			Description: engine.Detail,
+			Available:   engine.Available,
+		}}
 	}
-	if fallback != "" {
-		return fallback
+	systemName := "Windows 自带 OCR"
+	systemDetail := "使用 Windows 已安装的 OCR 语言包。"
+	autoDetail := "未检测到可用的微信 OCR，将使用 Windows 自带 OCR。"
+	for _, engine := range engines {
+		switch {
+		case engine.ID == ocr.EngineWindowsOCR:
+			systemName = engine.Name
+			systemDetail = engine.Detail
+		case engine.ID == ocr.EngineWeChatOCR && engine.Available:
+			label := engine.Version
+			if label == "" {
+				label = engine.Name
+			}
+			autoDetail = "当前优先：" + label + "；不可用或失败时回退 Windows 自带 OCR。"
+		}
 	}
-	return "需要本机已安装微信 3.x 或 Weixin 4.x"
+	return []OCRChoice{
+		{
+			Mode:        config.OCRModeSystem,
+			Title:       systemName,
+			Description: systemDetail,
+			Available:   true,
+		},
+		{
+			Mode:        config.OCRModeAuto,
+			Title:       "自动（优先微信 OCR）",
+			Description: autoDetail,
+			Available:   true,
+		},
+	}
 }
 
 func (l *Library) ocrOptions() ocr.Options {

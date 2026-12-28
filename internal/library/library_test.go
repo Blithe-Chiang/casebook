@@ -134,6 +134,49 @@ func TestLibraryLifecycle(t *testing.T) {
 		!strings.Contains(ocrResult.Items[0].Snippet, "CASEBOOK OCR") {
 		t.Fatalf("OCR summary = %+v", ocrResult.Items[0])
 	}
+	mailDay := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	dateResult, err := lib.Search(SearchFilter{
+		Query:    "CASEBOOK_MAIL_TOKEN_2026",
+		DateFrom: mailDay,
+		DateTo:   mailDay.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dateResult.Total != 2 {
+		t.Fatalf("mail date range total = %d, want 2", dateResult.Total)
+	}
+	outsideDate, err := lib.Search(SearchFilter{
+		Query:    "CASEBOOK_MAIL_TOKEN_2026",
+		DateFrom: mailDay.Add(24 * time.Hour),
+		DateTo:   mailDay.Add(48 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outsideDate.Total != 0 {
+		t.Fatalf("outside date range total = %d, want 0", outsideDate.Total)
+	}
+	titleAscending, err := lib.Search(SearchFilter{
+		Query: "CASEBOOK", SortColumn: SortColumnTitle, Limit: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if titleAscending.Total != 3 || len(titleAscending.Items) != 1 ||
+		titleAscending.Items[0].Kind != KindImage {
+		t.Fatalf("title ascending page = %+v", titleAscending)
+	}
+	titleDescending, err := lib.Search(SearchFilter{
+		Query: "CASEBOOK", SortColumn: SortColumnTitle, SortDescending: true, Limit: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if titleDescending.Total != 3 || len(titleDescending.Items) != 1 ||
+		titleDescending.Items[0].Kind != KindMSG {
+		t.Fatalf("title descending page = %+v", titleDescending)
+	}
 	attachmentResult, err := lib.Search(SearchFilter{Query: "ATTACHMENT_ONLY_SECRET"})
 	if err != nil {
 		t.Fatal(err)
@@ -159,12 +202,18 @@ func TestLibraryLifecycle(t *testing.T) {
 	if err := lib.RenameTag("项目:甲", "项目:归档"); err != nil {
 		t.Fatal(err)
 	}
+	if err := lib.AddTags([]string{first.ID}, []string{"客户:乙"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := lib.MergeTags("项目:归档", "客户:乙"); err != nil {
 		t.Fatal(err)
 	}
 	checkFirst, _ = lib.GetItem(first.ID)
 	if len(checkFirst.Tags) != 1 || checkFirst.Tags[0] != "客户:乙" {
 		t.Fatalf("merged tags = %v", checkFirst.Tags)
+	}
+	if err := lib.MergeTags("客户:乙", "不存在的目标"); err == nil {
+		t.Fatal("merge created a target tag instead of requiring an existing one")
 	}
 
 	rootOne, err := lib.CreateNode(0, "项目")

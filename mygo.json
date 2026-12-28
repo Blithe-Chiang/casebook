@@ -2,7 +2,7 @@
   "name": "Casebook",
   "slug": "casebook",
   "identifier": "com.blithe.casebook",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "copyright": "Copyright © 2026 Blithe Chiang",
   "publisher": "Blithe Chiang",
   "icon": "resources/icon.png",
